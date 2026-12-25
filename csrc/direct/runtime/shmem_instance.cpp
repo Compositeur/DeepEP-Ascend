@@ -427,6 +427,20 @@ std::vector<uint64_t> ShmemInstance::PeerQpMasks() const
     return masks;
 }
 
+uint32_t ShmemInstance::PrefetchLanes(uint32_t cores) const
+{
+    // Shared Jetties may alias across peers. Give each AIV an exclusive
+    // QP index that is reserved on every remote peer, including sparse plans.
+    const auto masks = PeerQpMasks();
+    uint32_t lanes = std::min(cores, ascend_deepep::udma::kQpCount);
+    for (int peer = 0; peer < world_size_; ++peer) {
+        if (peer == rank_) continue;
+        while (lanes && (masks[peer] & ((1ULL << lanes) - 1)) != (1ULL << lanes) - 1) --lanes;
+    }
+    TORCH_CHECK(lanes, "weight prefetch requires QP 0 for all remote peers");
+    return lanes;
+}
+
 void ShmemInstance::InitRuntime()
 {
     if (acquired_global_runtime_) {

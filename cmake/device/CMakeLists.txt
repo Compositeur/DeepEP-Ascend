@@ -58,6 +58,7 @@ set_target_properties(deepep_kernels PROPERTIES BUILD_WITH_INSTALL_RPATH TRUE
 set(_direct "${DEEPEP_SOURCE_DIR}/csrc/direct")
 add_library(deepep_clos_kernels SHARED
     "${_direct}/kernels/kernel_trace.cpp"
+    "${_direct}/kernels/prefetch_weights.cpp"
     "${_direct}/kernels/abi.cpp"
     "${_direct}/kernels/dispatch/dispatch_layout.cpp" "${_direct}/kernels/notify/notify_dispatch.cpp"
     "${_direct}/kernels/notify/notify_combine.cpp" "${_direct}/kernels/combine/combine.cpp"
@@ -90,6 +91,7 @@ set_target_properties(deepep_clos_kernels PROPERTIES BUILD_WITH_INSTALL_RPATH TR
 # Preserve the source build's translation-unit grouping. In particular its
 # local permute/unpermute helpers share the SHMEM/SIMT setup from notify.
 set_source_files_properties(
+    "${_direct}/kernels/prefetch_weights.cpp"
     "${_direct}/kernels/abi.cpp"
     "${_direct}/kernels/combine/combine.cpp" "${_direct}/kernels/combine/combine_udma.cpp"
     PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)

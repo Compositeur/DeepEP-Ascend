@@ -10,8 +10,11 @@
 #include <utility>
 
 #include <acl/acl.h>
+#include <ATen/MemoryOverlap.h>
 
 #include "common/check.h"
+#include "common/launch.h"
+#include "torch_npu/csrc/core/npu/NPUStream.h"
 #include "common/dispatch_output.h"
 #include "common/platform.h"
 #ifndef DEEPEP_DISPATCH_AOT
@@ -606,6 +609,63 @@ std::tuple<torch::Tensor, c10::optional<torch::Tensor>> BufferRuntime::Unpermute
     return ascend_deepep::ops::Unpermute(x, topk_weights, expanded_values, recv_to_expanded_idx, num_aiv,
                                          RequireShmem().FftsAddr(), allocation_stream_id, single_source_slots,
                                          rank_prefix_matrix, static_cast<int>(rank_), static_cast<int>(num_ranks_));
+}
+
+void BufferRuntime::PrefetchWeights(const std::vector<torch::Tensor>& outputs,
+                                    const std::vector<torch::Tensor>& inputs,
+                                    const torch::Tensor& mapping, int64_t cores)
+{
+    auto& instance = RequireShmem();
+    TORCH_CHECK(transport_ == "udma" && instance.SharedJetty(), "weight prefetch requires Global Clos V2 UDMA");
+    TORCH_CHECK(cores > 0 && cores <= num_device_aiv_, "invalid prefetch AIV count");
+    TORCH_CHECK(!inputs.empty() && inputs.size() == outputs.size(), "expected matching nonempty weight lists");
+    const auto stream = c10_npu::getCurrentNPUStream();
+    auto check = [&](const torch::Tensor& t) {
+        TORCH_CHECK(t.device().type() == c10::DeviceType::PrivateUse1 && t.device().index() == stream.device_index()
+                    && t.is_contiguous() && t.dim() >= 1, "expected contiguous tensors on the current NPU");
+    };
+    check(mapping);
+    TORCH_CHECK(mapping.dim() == 2 && mapping.size(0) == num_ranks_ && mapping.scalar_type() == torch::kInt32,
+                "redundancy_mapping must be int32 [world_size, slots]");
+    const auto slots = mapping.size(1);
+    check(inputs.front());
+    const auto experts = inputs.front().size(0);
+    TORCH_CHECK(experts > 0 && experts <= INT32_MAX / num_ranks_ && slots <= INT32_MAX / num_ranks_,
+                "invalid number of experts or slots");
+
+    // Validate the entire list before any peer can enter a device barrier.
+    for (size_t i = 0; i < inputs.size(); ++i) {
+        const auto& src = inputs[i];
+        const auto& dst = outputs[i];
+        check(src);
+        check(dst);
+        TORCH_CHECK(src.size(0) == experts && dst.size(0) == slots, "inconsistent expert or slot count");
+        const auto bytes = src.nbytes() / experts;
+        TORCH_CHECK(bytes && bytes % 32 == 0 && (!slots || dst.nbytes() / slots == bytes),
+                    "source and destination bytes per expert must match and be a positive multiple of 32");
+        TORCH_CHECK(reinterpret_cast<uintptr_t>(src.data_ptr()) % 32 == 0 &&
+                    reinterpret_cast<uintptr_t>(dst.data_ptr()) % 32 == 0, "unaligned weight storage");
+        at::assert_no_overlap(dst, mapping);
+        for (const auto& input : inputs)
+            at::assert_no_overlap(dst, input);
+        for (size_t j = 0; j < i; ++j)
+            at::assert_no_overlap(dst, outputs[j]);
+    }
+    if (!slots) return;
+
+    // Keep the control header and notify area intact. Tile over the remaining
+    // symmetric payload region, so even a single expert may exceed its size.
+    const uint64_t base = num_ranks_ * udma::kSignalBytes + notify_workspace_bytes_;
+    TORCH_CHECK(num_bytes_ >= 0 && uint64_t(num_bytes_) >= base + 32, "insufficient prefetch workspace");
+    const uint64_t capacity = (uint64_t(num_bytes_) - base) / 32 * 32;
+    const auto lanes = instance.PrefetchLanes(static_cast<uint32_t>(cores));
+    for (size_t i = 0; i < inputs.size(); ++i) {
+        lb_prefetch_weights_kernel_do(
+            cores, stream.stream(), static_cast<uint8_t*>(outputs[i].data_ptr()),
+            static_cast<uint8_t*>(inputs[i].data_ptr()), static_cast<uint8_t*>(mapping.data_ptr()),
+            static_cast<uint8_t*>(KernelWorkspace()) + base, capacity, inputs[i].nbytes() / experts,
+            experts, slots, rank_, num_ranks_, lanes, instance.FftsAddr(), instance.InstanceId());
+    }
 }
 
 void BufferRuntime::ElasticBarrier(int64_t num_aiv)

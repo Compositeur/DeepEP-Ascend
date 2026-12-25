@@ -168,6 +168,8 @@ public:
         c10::optional<torch::Tensor> single_source_slots = c10::nullopt,
         c10::optional<torch::Tensor> rank_prefix_matrix = c10::nullopt);
 
+    void PrefetchWeights(const std::vector<torch::Tensor>& outputs, const std::vector<torch::Tensor>& inputs,
+                         const torch::Tensor& mapping, int64_t cores);
     void ElasticBarrier(int64_t num_aiv);
 
 private:

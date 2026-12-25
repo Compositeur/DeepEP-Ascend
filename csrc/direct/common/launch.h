@@ -19,6 +19,11 @@
 #endif
 
 extern "C" {
+ASCEND_DEEPEP_EXPORT void lb_prefetch_weights_kernel_do(
+    uint32_t cores, void* stream, uint8_t* dst, uint8_t* src, uint8_t* mapping, uint8_t* workspace,
+    uint64_t capacity, uint64_t row_bytes, uint32_t experts, uint32_t slots, uint32_t rank, uint32_t world,
+    uint32_t lanes, uint64_t ffts_addr, uint32_t instance_id);
+
 ASCEND_DEEPEP_EXPORT void cached_notify_combine_trace_kernel_do(
     uint32_t block_dim, void* stream, uint64_t ffts_addr, uint32_t instance_id, uint64_t slot, uint64_t sequence);
 

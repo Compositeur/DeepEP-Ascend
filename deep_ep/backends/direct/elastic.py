@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 import os
 from contextlib import contextmanager, nullcontext
-from typing import Any, List, Optional, Tuple, Union
+from typing import Any, List, Optional, Sequence, Tuple, Union
 
 from deep_ep.errors import NotifyWaitAborted
 from deep_ep.utils.api_statistics import initialize_api_statistics, record_native
@@ -568,6 +568,60 @@ class ElasticBuffer(BufferLifecycle):
     def get_logical_domain_size(self) -> Tuple[int, int]:
         self._ensure_alive(allow_aborted=True)
         return 1, self.num_ranks
+
+    def lb_get_theoretical_num_sms(self) -> int:
+        """Return the weight-prefetch budget in AI cores (two AIVs on Ascend 950)."""
+        return 1
+
+    def lb_prefetch_weights(
+        self,
+        redundant_expert_weights: Union[torch.Tensor, Sequence[torch.Tensor]],
+        expert_weights: Union[torch.Tensor, Sequence[torch.Tensor]],
+        redundancy_mapping: torch.Tensor,
+        num_sms: int = 0,
+        previous_event: Optional[EventHandle] = None,
+    ) -> EventOverlap:
+        """Collectively push weights into ordinary NPU tensors on Global Clos.
+
+        All ranks pass the same int32 [world, slots] mapping. Entry [r, s]
+        names the global expert to copy to slot s on rank r, or -1 to leave
+        it untouched. Each contiguous [local_experts, ...] input has a matching
+        [slots, ...] output with equal, 32-byte aligned row size. Data is copied
+        byte-for-byte, including quantization scales passed as additional tensors.
+
+        For weight prefetch, num_sms counts AI cores. Zero selects one.
+        Call wait() on the result before consuming or modifying the tensors.
+        """
+        import torch
+
+        self._ensure_alive()
+        if self.transport != "udma":
+            raise NotImplementedError("lb_prefetch_weights requires Global Clos UDMA")
+        _validate_nonnegative_int("num_sms", num_sms)
+        cores = 2 * (num_sms or self.lb_get_theoretical_num_sms())
+        if cores > self.num_device_aiv:
+            raise ValueError(f"num_sms exceeds {self.num_device_aiv // 2} AI cores")
+
+        def tensor_list(value):
+            items = [value] if isinstance(value, torch.Tensor) else list(value)
+            if not items or not all(isinstance(item, torch.Tensor) for item in items):
+                raise ValueError("expected a tensor or a nonempty sequence of tensors")
+            return items
+
+        outputs = tensor_list(redundant_expert_weights)
+        inputs = tensor_list(expert_weights)
+        if len(outputs) != len(inputs):
+            raise ValueError("source and destination tensor counts must match")
+        if not isinstance(redundancy_mapping, torch.Tensor):
+            raise TypeError("redundancy_mapping must be a tensor")
+        if previous_event is not None and not isinstance(previous_event, EventHandle):
+            raise TypeError("previous_event must be an EventHandle")
+        dependency = previous_event if previous_event is not None else EventHandle()
+        with _use_comm_stream(self._communication_stream):
+            dependency.current_stream_wait()
+            self._native.lb_prefetch_weights(outputs, inputs, redundancy_mapping, cores)
+            done = EventHandle()
+        return EventOverlap(done, tuple(outputs + inputs + [redundancy_mapping]))
 
     def get_theoretical_num_sms(
         self,

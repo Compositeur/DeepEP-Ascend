@@ -199,3 +199,51 @@ out, out_weights, event = buffer.combine(
 `--combine-num-sms` 和 `--reduce-num-sms`，可在同一 dispatch handle 上验证
 带/不带权重、bias、cached dispatch 和事件依赖。运行 NPU 用例前须按目标
 EP 和通信核数选择合法的 peer 策略。
+
+## Global Clos 冗余专家权重预取
+
+`ElasticBuffer.lb_prefetch_weights(redundant_expert_weights, expert_weights, redundancy_mapping, num_sms=0, previous_event=None)`
+将本卡持有的专家权重推送给需要副本的 rank。
+此实现使用 Ascend 950 的 Global Clos UDMA 后端。映射由调用方提供，算子不改变路由。
+
+假定已设置当前 NPU，初始化了两卡进程组，每个 rank 持有两个专家。下面把全局专家 3 复制到 rank 0 的槽 0，
+把全局专家 0 和 2 分别复制到 rank 1 的槽 0 和 1。rank 0 的槽 1 保持原值。
+
+```python
+import torch
+import torch.distributed as dist
+from deep_ep import ElasticBuffer
+
+buffer = ElasticBuffer(dist.group.WORLD, num_bytes=2 << 20, machine_type="global_clos",
+                       explicitly_destroy=True)
+try:
+    mapping = torch.tensor([[3, -1], [0, 2]], dtype=torch.int32, device="npu")
+    local = torch.full((2, 256), dist.get_rank() + 1, dtype=torch.bfloat16, device="npu")
+    replicas = torch.zeros_like(local)
+    ready = buffer.lb_prefetch_weights(replicas, local, mapping)
+    # 在计算流上提交与目标张量无关的工作。
+    ready.wait()
+    # 当前流现在可以使用 replicas。
+finally:
+    buffer.destroy()
+```
+
+- 这是集合操作。所有 rank 在同一 Buffer 上按相同顺序调用，使用相同的映射、张量列表长度、每卡专家数、每专家字节数和槽位数。
+  `redundancy_mapping` 为连续的 NPU int32 张量，形状为 `[world_size, slots]`。
+  `mapping[r, s]` 为 `-1` 或全局专家编号 `owner_rank * local_experts + local_index`。越界编号会触发设备错误。
+- 输入、输出分别为 `[local_experts, ...]`、`[slots, ...]`，可传单个张量或等长非空序列，例如同时传递权重和量化系数。
+  张量需连续，权重首地址和每专家字节数按 32 字节对齐。每对按字节复制，不转换类型，输出不可与输入、映射或其他输出重叠。
+- 预取权重时，`num_sms` 以 AI Core 为单位。默认值 0 由 `lb_get_theoretical_num_sms()` 解析为 1，即 2 个 AIV。
+  每条活动发送队列只由一个 AIV 使用。实际发送并行度受已预留的公共 QP 和数据量限制。
+  本仓库 Dispatch 和 Combine 的核数语义保持不变。
+- 目标张量使用普通 NPU 存储。远端写入复用对称工作区的数据区，分窗执行 UDMA PUT、队列完成等待、全组同步和本地复制。
+  本卡专家直接复制。此方式允许单个专家大于工作区，但比直接写专用对称存储多一次复制。工作区越小，所需同步次数越多。
+- 预取在通信流入队，在该流上完成所有窗口和输出写回。`previous_event` 可传入覆盖全部输入准备工作的 `EventHandle`，
+  省略时自动记录当前流事件。返回的 `EventOverlap.wait()` 使消费流等待完成事件，无需主机同步。
+  在等待完成前不要改写输入、映射或输出。避免多个线程并发提交同一 Buffer 的操作。
+
+在空闲设备上运行独立测试（将起始卡号改成实际值）。
+
+```bash
+torchrun --standalone --nproc-per-node=4 tests/clos/source/test_prefetch_weights.py --first-device 0
+```
