@@ -1,7 +1,7 @@
 # Copyright (c) 2026, Lu Lu
 # Modified by Jimsu7 2026
 
-"""DeepEP-compatible benchmark helpers implemented with Ascend NPU events."""
+"""Benchmark helpers implemented with Ascend NPU events."""
 
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ L2_CACHE_FLUSH_BYTES = 256_000_000
 
 
 def flush_l2_cache(enabled: bool = True) -> None:
-    """Flush device L2 by overwriting 256 MB, matching DeepEP's helper."""
+    """Flush device L2 by overwriting 256 MB."""
 
     if enabled:
         torch.empty(
@@ -38,7 +38,7 @@ def bench(
     post_fn: Optional[Callable[[], Any]] = None,
     flush_l2: bool = True,
 ) -> Tuple[float, float, float]:
-    """Benchmark ``fn`` with the DeepEP ``bench`` signature and return seconds."""
+    """Return the mean, minimum and maximum runtime of ``fn`` in seconds."""
 
     if num_warmups < 0:
         raise ValueError("num_warmups must be greater than or equal to zero")
@@ -65,7 +65,7 @@ def bench(
 
 
 class empty_suppress:
-    """No-op context manager matching DeepEP's testing helper."""
+    """No-op context manager for benchmarks with output enabled."""
 
     def __enter__(self):
         return self
@@ -135,10 +135,10 @@ def bench_kineto(
     num_kernels_per_period: int = 1,
     barrier: Optional[Callable[[], Any]] = None,
 ):
-    """Profile named NPU kernels with DeepEP's ``bench_kineto`` API.
+    """Profile named NPU kernels.
 
     Kernel durations are returned in seconds. A tuple of names produces a list
-    of results, matching DeepEP; one string produces one scalar result.
+    of results. A single name produces one scalar result.
     """
 
     if not isinstance(kernel_names, (str, tuple)):
@@ -153,7 +153,7 @@ def bench_kineto(
     if num_kernels_per_period <= 0:
         raise ValueError("num_kernels_per_period must be greater than zero")
 
-    # Retain DeepEP's profiler-conflict escape hatch for drop-in test scripts.
+    # Skip profiling when the caller has enabled an external profiler.
     if int(os.environ.get("EP_USE_NVIDIA_TOOLS", 0)):
         return [1] * len(names) if isinstance(kernel_names, tuple) else 1
 

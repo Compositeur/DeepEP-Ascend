@@ -148,18 +148,21 @@ public:
                     trap();
                 }
                 auto* memory = aclshmemi_udma_get_mem_info(info, slot, qp);
-                auto* remote = static_cast<__gm__ uint8_t*>(aclshmem_ptr(workspace, peer));
+                const aclshmemi_udma_addr_ctx_t address{
+                    reinterpret_cast<uint64_t>(aclshmemi_get_state()->heap_base), memory->addr};
+                const uint32_t index = lane * Capacity + i;
+                auto* headers = scratch_ + kHeadersOffset + index * 2U * kWqeBytes;
+                aclshmemi_udma_fill_sqe_base_ctx<
+                    uint8_t, aclshmemi_udma_opcode_t::UDMA_OP_WRITE, __ubuf__ aclshmemi_sqe_ctx_t*, kData>(
+                    reinterpret_cast<__ubuf__ aclshmemi_sqe_ctx_t*>(headers), workspace, memory, 0U, address);
+                // Cache the SDK's translated UDMA address for subsequent workspace offsets.
+                const uint64_t remote = reinterpret_cast<__ubuf__ uint64_t*>(headers)[5];
                 if (!remote) {
                     DEEPEP_TRAP_LOG("[DEEPEP_UDMA] stage=peer_address rank=%u peer=%u qp=%u slot=%u\n",
                                     rank, peer, qp, slot);
                     trap();
                 }
-                const uint32_t index = lane * Capacity + i;
-                auto* headers = scratch_ + kHeadersOffset + index * 2U * kWqeBytes;
-                aclshmemi_udma_fill_sqe_base_ctx<
-                    uint8_t, aclshmemi_udma_opcode_t::UDMA_OP_WRITE, __ubuf__ aclshmemi_sqe_ctx_t*, kData>(
-                    reinterpret_cast<__ubuf__ aclshmemi_sqe_ctx_t*>(headers), remote, memory, 0U);
-                peers_[index] = {peer, slot, ctx->state_addr, reinterpret_cast<uint64_t>(remote), ctx};
+                peers_[index] = {peer, slot, ctx->state_addr, remote, ctx};
                 // Independent QP lanes must never alias the same SQ state, even
                 // when two peer endpoints within one lane share a Jetty.
                 if constexpr (Qps == 2) {
@@ -275,8 +278,7 @@ public:
         const uint64_t start = TraceNow();
         auto* ctx = peers_[last_].context;
         auto* state = reinterpret_cast<__gm__ aclshmemi_udma_queue_state_t*>(peers_[last_].state);
-        // Admission preceded VF; no other AIV writes this physical SQ. Do not
-        // use aggregate flush: it unconditionally counts a CQE for each batch.
+        // Admission preceded VF. This AIV owns the SQ and posts unsignaled batches.
         if (!count || count > kBatchWqes || !aclshmemi_udma_sq_has_credit(state, count + 1U)) {
             DEEPEP_TRAP_LOG("[DEEPEP_UDMA] stage=submit rank=%u queue_slot=%u qp=%u count=%u capacity=%u spans=%u\n",
                             rank_, last_, qp_base_ + last_ / Capacity, count, kBatchWqes, spans);
@@ -285,16 +287,12 @@ public:
         const uint32_t head = state->sq_head;
         const uint32_t index = head % ctx->depth;
         const uint32_t first = count < ctx->depth - index ? count : ctx->depth - index;
-        AscendC::LocalTensor<uint8_t> view;
-        view.address_.logicPos = static_cast<uint8_t>(AscendC::TPosition::VECOUT);
-        view.address_.bufferAddr = reinterpret_cast<uint64_t>(scratch_);
-        aclshmemi_udma_copy_wqe_from_ub(
-            reinterpret_cast<__gm__ uint8_t*>(ctx->buf_addr + uint64_t(index) * kWqeBytes),
-            view, first * kWqeBytes, EVENT_ID5);
+        auto* ring = reinterpret_cast<__gm__ uint8_t*>(ctx->buf_addr);
+        aclshmemi_udma_copy_wqe_segment(ring + uint64_t(index) * kWqeBytes, scratch_, 0U, first * kWqeBytes, EVENT_ID5);
+        aclshmemi_udma_wait_wqe_copy_from_ub(EVENT_ID5);
         if (first != count) {
-            view.address_.bufferAddr = reinterpret_cast<uint64_t>(scratch_ + first * kWqeBytes);
-            aclshmemi_udma_copy_wqe_from_ub(
-                reinterpret_cast<__gm__ uint8_t*>(ctx->buf_addr), view, (count - first) * kWqeBytes, EVENT_ID5);
+            aclshmemi_udma_copy_wqe_segment(ring, scratch_, first * kWqeBytes, (count - first) * kWqeBytes, EVENT_ID5);
+            aclshmemi_udma_wait_wqe_copy_from_ub(EVENT_ID5);
             TraceCount(Trace::SqWraps);
         }
         // Both ring spans are visible before the doorbell. The SDK copy's

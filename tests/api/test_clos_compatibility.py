@@ -28,6 +28,57 @@ def run_host(code, *, dtypes=True):
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+def test_lb_reduce_grads_stream_dependency_and_guards():
+    run_host("""
+        from contextlib import contextmanager
+        from deep_ep.backends.direct import elastic
+
+        calls = []
+        @contextmanager
+        def stream(name):
+            calls.append(('enter', name))
+            yield
+            calls.append(('exit', name))
+        class Event:
+            def __init__(self, name='compute'):
+                self.name = name
+            def current_stream_wait(self):
+                calls.append(('wait', self.name))
+
+        elastic.EventHandle = Event
+        elastic._use_comm_stream = stream
+        buf = object.__new__(elastic.ElasticBuffer)
+        buf._destroyed, buf._failed_event_tensors = False, None
+        buf.transport, buf.num_device_aiv, buf._communication_stream = 'udma', 64, 'comm'
+        buf._native = SimpleNamespace(lb_reduce_grads=lambda *args: calls.append(('launch', *args)))
+        buf._finish_comm_event = lambda *args: calls.append(('record', *args)) or 'done'
+        for previous, name, sms, cores in [(None, 'compute', 0, 2), (Event('producer'), 'producer', 3, 6)]:
+            args = ('src', 'dst', 'ids')
+            assert buf.lb_reduce_grads(*args, num_sms=sms, previous_event=previous) == 'done'
+            assert calls == [('enter', 'comm'), ('wait', name), ('launch', *args, cores),
+                             ('record', True, args), ('exit', 'comm')]
+            calls.clear()
+
+        for kwargs in [dict(num_sms=True), dict(num_sms=-1), dict(num_sms=33), dict(previous_event=object())]:
+            try:
+                buf.lb_reduce_grads(*args, **kwargs)
+            except (TypeError, ValueError):
+                pass
+            else:
+                raise AssertionError(kwargs)
+        for transport, recovery in [('mte', None), ('udma', SimpleNamespace(frozen=False))]:
+            buf.transport, buf._recovery = transport, recovery
+            try:
+                buf.lb_reduce_grads(*args)
+            except NotImplementedError:
+                pass
+            else:
+                raise AssertionError(transport)
+        assert not calls
+        buf._destroyed = True
+    """)
+
+
 def test_multi_buffer_bootstrap_uses_fresh_uid_and_capacity_independent_identity():
     run_host("""
         import os

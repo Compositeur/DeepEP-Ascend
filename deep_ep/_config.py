@@ -1,7 +1,7 @@
 # Copyright (c) 2026, Lu Lu
 # Modified by nino888 2026
 
-"""V1 configuration with upstream names and platform-neutral aliases."""
+"""V1 configuration with public keywords and platform-neutral aliases."""
 
 from ._compat import public_keywords
 

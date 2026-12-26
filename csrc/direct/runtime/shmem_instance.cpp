@@ -85,10 +85,12 @@ void FillInitAttributes(int rank, int world_size, uint64_t local_mem_size, const
 
 }  // namespace
 
-// The SDK stores a pointer to uid in attributes. Bind the two only at connect.
+// SHMEM borrows the UID and QP plan until initialization returns.
 struct ShmemInstance::InitArgs {
     aclshmemx_init_attr_t attributes{};
     aclshmemx_uniqueid_t uid{};
+    aclshmem_udma_qp_config_t qp_config{};
+    std::vector<uint64_t> qp_masks;
     aclrtStream stream = nullptr;
     bool submitted = false;
 };
@@ -456,13 +458,11 @@ void ShmemInstance::InitRuntime()
            << ':' << ranks_per_group_ << ':' << peers_per_group_per_worker_ << ':' << workers_per_peer_ << ':'
            << qps_per_worker_ << ':' << tuning_session_ << ':' << auto_resources_ << ':' << bootstrap_key_
            << ":qp_plans=" << qp_plan_spec_;
-    const bool first = !deepep_has_instances();
     TORCH_CHECK(!LocalAbortStarted(), "locally aborted instance cannot be reinitialized");
     instance_id_ = deepep_reserve_instance(config.str().c_str());
     sdk_state_ = SdkState::Reserved;
     try {
-        const bool udma = (data_op_engine_type_ & ACLSHMEM_DATA_OP_UDMA) != 0;
-        if (first && shared_jetty_ && world_size_ > static_cast<int>(ascend_deepep::udma::kQpCount * 8 + 1))
+        if (shared_jetty_ && world_size_ > static_cast<int>(ascend_deepep::udma::kQpCount * 8 + 1))
             throw std::invalid_argument("shared Jetty supports at most 257 ranks");
         InitArgs local;
         auto& args = rebuild_ ? *rebuild_ : local;
@@ -474,14 +474,8 @@ void ShmemInstance::InitRuntime()
                         "SHMEM unique ID initialization exceeds the PE or heap limit");
         }
 
-        // SHMEM copies the masks and freezes process-wide QP settings on first init.
-        if (first && udma) {
-            const auto qp_count = shared_jetty_ ? ascend_deepep::udma::kQpCount : kUdmaQpCount;
-            ASCEND_DEEPEP_CHECK_SHMEM(aclshmemx_set_qp_num(ACLSHMEM_DATA_OP_UDMA, qp_count));
-            const auto masks = shared_jetty_ ? PeerQpMasks() : std::vector<uint64_t>{};
-            ASCEND_DEEPEP_CHECK_SHMEM(
-                aclshmemx_set_udma_peer_qp_masks(masks.empty() ? nullptr : masks.data(), masks.size()));
-        }
+        // Allocate before the rebuild vote. Every instance needs its own peer plan.
+        if (shared_jetty_) args.qp_masks = PeerQpMasks();
         if (use_1g_huge_pages_) AllocateHugePageWorkspace();
         if (Rebuilding()) return;  // Local preparation only. All ranks vote before SDK initialization.
         ConnectRuntime(args);
@@ -509,10 +503,18 @@ void ShmemInstance::ConnectRuntime(InitArgs& args)
     attributes.option_attr.shm_init_timeout = shmem_init_timeout_secs_;
     attributes.option_attr.shm_create_timeout = shmem_init_timeout_secs_;
     attributes.option_attr.control_operation_timeout = shmem_init_timeout_secs_;
-    attributes.runtime_config.sync_timeout_us = shmem_sync_timeout_us_;
+    attributes.timeout_config.sync_timeout_us = shmem_sync_timeout_us_;
     if (data_op_engine_type_ & ACLSHMEM_DATA_OP_UDMA) {
         attributes.runtime_config.udma_shared_jetty =
             shared_jetty_ ? ACLSHMEM_CONFIG_ENABLED : ACLSHMEM_CONFIG_DISABLED;
+        attributes.runtime_config.udma_qp_num = shared_jetty_ ? ascend_deepep::udma::kQpCount : kUdmaQpCount;
+        if (shared_jetty_) {
+            static_assert(ascend_deepep::udma::kQpCount <= 64);
+            args.qp_config.peer_count = static_cast<uint32_t>(world_size_);
+            args.qp_config.words_per_peer = 1;
+            args.qp_config.qp_bitmap = args.qp_masks.data();
+            attributes.runtime_config.udma_qp_config = &args.qp_config;
+        }
     }
     attributes.instance_id = instance_id_;
     deepep::InstanceEndpoint endpoint(attributes);

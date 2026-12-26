@@ -6,11 +6,11 @@
 
 | 目录 | 用途 | 固定提交 |
 | --- | --- | --- |
-| `shmem/` | 基础包和 MegaMoE 共用的通信 SDK | `5dd4c3710b5a272f97ca18240472e1fe50635c7a` |
+| `shmem/` | 基础包和 MegaMoE 共用的通信 SDK | `e45754ecf0ee8d09f53d4592faf9d9ac1fd6528a` |
 | `catlass/` | MegaMoE 编译时使用的模板头文件，不单独编译动态库 | `2b4bd7cbf7e67ebab23d7d5a99d472c83f90d9a1` |
 
 来源见根 [.gitmodules](../.gitmodules)，版本约束见 [dependencies.lock.json](../dependencies.lock.json)。
-SHMEM 固定到 `cann/shmem` 的 dev 提交；升级后需重编 SDK 和 wheel，准备步骤见[构建指南](../docs/build.md)。
+SHMEM 固定到 [cann/shmem !1262](https://gitcode.com/cann/shmem/pull/1262) 的合入提交，提供 UDMA 读归约；升级后需重编 SDK 和 wheel，准备步骤见[构建指南](../docs/build.md)。
 两个子仓库的许可证均为 CANN Open Software License Agreement Version 2.0，原文保留在各自的 `LICENSE` 中。
 全 Clos 后端导入的 Ascend DeepEP 实现采用 CANN Open Software License Agreement Version 2.0。
 该许可与 MegaMoE 使用的 CANN 许可文本相同，统一归档于 [cann.LICENSE](cann.LICENSE)，随 wheel 分发。
@@ -49,18 +49,8 @@ EpGmmFused 使用单独准备的固定版本 CatCCOS、其 CATLASS 子模块及 
 
 SDK 提供方声明源码版本，`scripts/record_shmem_sdk.py` 校验固定头文件并记录头文件与库的校验和；运行时核对实际加载的 SHMEM 库。头文件哈希相同不能单独证明二进制来源。依赖更新时同步更新 gitlink、锁文件和验证记录。
 
-## API 参考来源
+## API 契约与许可
 
-公开 EP 接口参考 DeepSeek DeepEP 提交 `a56d6156febcd9976e55adc85b5155bfac9f28f8`，并采用本项目的平台适配命名。所选源文件、签名和 SHA-256 见 [API 契约](../tests/api/api_contract.json)。原始 MIT 版权与许可全文保留在 [deepseek-deepep.LICENSE](deepseek-deepep.LICENSE)。
+[API 契约](../tests/api/api_contract.json)记录 EP 接口的签名、来源版本和文件校验和。接口声明对应的 MIT 版权与许可全文保存在本目录的 `*.LICENSE` 文件中，随 wheel 分发。
 
-接口参考不包含上游 GPU 通信实现，也不表示本项目支持上游全部 API。具体差异和运行约束见 [API 指南](../docs/api.md)。第三方许可适用于对应来源内容，不替代本项目自身的发行许可。
-
-## 测试语义来源
-
-以下固定版本源码用于理解和重新实现测试语义：
-
-- [deep_ep/utils/refs.py](https://github.com/deepseek-ai/DeepEP/blob/a56d6156febcd9976e55adc85b5155bfac9f28f8/deep_ep/utils/refs.py)：普通布局的 rank 去重、索引本地化和源 token 归并。
-- [tests/elastic/test_ep.py](https://github.com/deepseek-ai/DeepEP/blob/a56d6156febcd9976e55adc85b5155bfac9f28f8/tests/elastic/test_ep.py)：fresh/cached、展开布局、独立权重通道及不等长输入。
-- [tests/legacy/test_intranode.py](https://github.com/deepseek-ai/DeepEP/blob/a56d6156febcd9976e55adc85b5155bfac9f28f8/tests/legacy/test_intranode.py)：V1 layout、dispatch/combine 和 handle 复用。
-
-独立参考与测试辅助位于 `tests/utils/` 等目录，包含人工算例、故障注入和边界场景。这些测试不复制上游设备 collective、内部 metadata 或计时实现；参考矩阵也不是当前设备支持表。
+接口支持范围与运行约束见 [API 指南](../docs/api.md)。[CPU 参考实现](../tests/utils/reference.py)覆盖普通布局的 rank 去重、展开布局的槽位映射和源 token 归并，设备验证范围见[测试说明](../tests/README.md)。

@@ -87,7 +87,7 @@ buffer = SymmBuffer(
 
 量化推理支持 EP=2～128，E 须能被 EP 整除，每卡最多 128 个路由专家。B=1～65536，H=1024～8192 且为 64 的倍数，I=256～4096 且为 128 的倍数，1≤K≤min(32,E)。优化的 A8W4、A4W4 默认允许各 rank 输入不同的 B，可用 `variable_token_counts=False` 强制等长。A8W8 保持等长。同一缓冲区内的前向与图重放应串行提交。
 
-量化接口签名参照 DeepGEMM `78b6900`。兼容入口 `mega_moe(x, ids, weights, w1, w2, buffer, ...)` 返回 `(y, per_call_counts)`。
+量化推理的兼容入口 `mega_moe(x, ids, weights, w1, w2, buffer, ...)` 返回 `(y, per_call_counts)`。
 
 #### W4 路由权重
 
@@ -123,9 +123,9 @@ Combine 在 GMM2 输出区能容纳本卡全部接收行时直接按专家区间
 | 模型 | EP4 起点 | EP8 起点 |
 |---|---:|---:|
 | model_1 | 1280 | 2048 |
-| DeepSeek V4.1 Flash | 2048 | 2304 |
-| DeepSeek V4 Pro，S=0 | 4096 | 优先 MTE |
-| DeepSeek V4 Pro，S=1 | 2560 | 4096 |
+| V4.1 Flash | 2048 | 2304 |
+| V4 Pro，S=0 | 4096 | 优先 MTE |
+| V4 Pro，S=1 | 2560 | 4096 |
 
 若 MTE 不支持该形状或容纳不下本次调用，在 URMA 可用时仍会选 URMA。计算回放、FP4 共享权重等不支持 URMA 的请求仍走 MTE。使用专属 URMA 输入格式时，在所有 rank 上显式设置 `DEEPEP_MEGAMOE_BACKEND=urma`。可通过 `buffer.last_launched_backend` 和 `buffer.last_launched_ll` 确认实际路径。单机 FullMesh 使用 `DEEPEP_MEGAMOE_URMA_CLOS=0`，测试 CLOS 时设为 `1`。在具备相应互连的 POD 上，可用下面的命令测量预热后的 EP8 时延。
 

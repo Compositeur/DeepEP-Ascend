@@ -1482,7 +1482,7 @@ def transform_weights_for_mega_moe(
     """Prepare raw ND weights and retain the planar GMM1 layout by default.
 
     Routed FP4 uses the GitCode tiled NZ layout for supported dimensions at every
-    batch size. For the upstream compatibility kernel, request layout="legacy"
+    batch size. For the compatibility kernel, request layout="legacy"
     and pass its actual BS to select the GMM1 layout. When preparing fused GMM1
     weights, keep_planar retains the planar alternative. Set keep_planar=False
     to retain only the selected layout. With layout="auto" and packed FP4 shared
@@ -1661,7 +1661,7 @@ def mega_moe(
     activation_clamp=None,
     activation="swiglu",
 ):
-    """Explicit-input convenience API; prefer fp8_fp4_mega_moe for DeepGEMM-style use.
+    """Pass inputs explicitly or use fp8_fp4_mega_moe for buffered inputs.
 
     x: BF16 [B,H], or (FP8 E4M3 [B,H], E8M0 [B,H/32]).
     FP8 is copied into the original communication record, never dequantized/requantized.
@@ -2206,9 +2206,8 @@ def fp8_fp4_mega_moe(
 ) -> None:
     """Write BF16 y in place, return None; accumulate stats if supplied.
 
-    Positional parameters follow DeepGEMM. Ascend-only keyword extensions:
-    x is optional BF16 [BS,H] (quantized internally, NOT BF16 GEMM);
-    timer is a fresh buffer.allocate_timer() for a separate diagnostic call.
+    The optional x keyword supplies BF16 [BS,H] for internal quantization.
+    For a separate diagnostic call, pass a fresh buffer.allocate_timer() as timer.
     The plan selects weighting before quantization or after GMM2.
     """
     if recipe != (1, 1, 32) or activation not in ("swiglu", "swiglu_soft_clamp") or fast_math is not True:

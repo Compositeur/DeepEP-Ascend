@@ -18,14 +18,12 @@ import pytest
 @pytest.mark.parametrize("dynamic", [False, True])
 def test_shmem_metadata_identity(build, tmp_path, dynamic):
     header = "host_device/shmem_common_macros.h"
-    fixed = b"#define ACLSHMEM_DYNAMIC_META 0\n"
-    enabled = fixed.replace(b"META 0", b"META 1")
+    common = b"// shared SDK header\n"
     expected = {
         "revision": "pinned",
-        "header_sha256_lf": {header: hashlib.sha256(fixed).hexdigest()},
-        "dynamic_header_sha256_lf": {header: hashlib.sha256(enabled).hexdigest()},
+        "header_sha256_lf": {header: hashlib.sha256(common).hexdigest()},
     }
-    files = {"include/" + header: enabled if dynamic else fixed, "lib/libshmem.so": b"runtime"}
+    files = {"include/" + header: common, "lib/libshmem.so": b"runtime"}
     if dynamic:
         files.update({"lib/libshmem_device.a": b"archive", "src/host_device/shmem_device_symbol.h": b"anchor"})
     for relative, data in files.items():
@@ -36,12 +34,12 @@ def test_shmem_metadata_identity(build, tmp_path, dynamic):
     identity = {
         "revision": "pinned",
         "metadata_mode": mode,
+        "build": {"metadata_mode": mode},
         "sha256": {name: hashlib.sha256(data).hexdigest() for name, data in files.items()},
     }
     manifest = tmp_path / "deepep-sdk.json"
     manifest.write_text(json.dumps(identity))
     assert build.validate_shmem_sdk(tmp_path, expected)["metadata_mode"] == mode
-    assert build.shmem_metadata_mode(tmp_path) == mode
     destination = tmp_path / "wheel"
     (destination / ".libs").mkdir(parents=True)
     shutil.copy2(tmp_path / "lib/libshmem.so", destination / ".libs")
@@ -391,8 +389,7 @@ def test_lock_declares_operators_without_claiming_device_qualification():
         "expanded-combine-low-latency",
     ]
     assert len(lock["shmem"]["revision"]) == 40
-    assert len(lock["shmem"]["header_sha256_lf"]) == 6
-    assert set(lock["shmem"]["dynamic_header_sha256_lf"]) == {"host_device/shmem_common_macros.h"}
+    assert "device/gm2gm/engine/shmem_device_udma.h" in lock["shmem"]["header_sha256_lf"]
 
 
 @pytest.mark.parametrize("dynamic", [False, True])
@@ -401,18 +398,28 @@ def test_pinned_shmem_source_supports_both_metadata_modes(build, tmp_path, dynam
     if not (source / ".git").exists():
         pytest.skip("SHMEM submodule not initialized")
     revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=source, text=True).strip()
-    lock = json.loads((ROOT / "dependencies.lock.json").read_text())
-    pinned = lock["shmem"]
+    pinned = json.loads((ROOT / "dependencies.lock.json").read_text())["shmem"]
     assert pinned["revision"] == revision
     for header in pinned["header_sha256_lf"]:
-        data = (source / "include" / header).read_bytes()
-        if dynamic and header == "host_device/shmem_common_macros.h":
-            # The SDK presets this macro when installing the device-symbol build.
-            data = data.replace(b"#define ACLSHMEM_DYNAMIC_META 0", b"#define ACLSHMEM_DYNAMIC_META 1")
         installed = tmp_path / "include" / header
         installed.parent.mkdir(parents=True, exist_ok=True)
-        installed.write_bytes(data)
-    assert build.validate_shmem_headers(tmp_path, pinned) == ("dynamic" if dynamic else "fixed")
+        shutil.copyfile(source / "include" / header, installed)
+    (tmp_path / "lib").mkdir()
+    (tmp_path / "lib/libshmem.so").write_bytes(b"runtime")
+    if dynamic:
+        anchor = Path("src/host_device/shmem_device_symbol.h")
+        (tmp_path / anchor).parent.mkdir(parents=True)
+        shutil.copyfile(source / anchor, tmp_path / anchor)
+        (tmp_path / "lib/libshmem_device.a").write_bytes(b"archive")
+    recorder = load(ROOT / "scripts/record_shmem_sdk.py")
+    mode = "dynamic" if dynamic else "fixed"
+    recorder.record(tmp_path, revision, metadata_mode=mode)
+    assert build.validate_shmem_sdk(tmp_path, pinned)["metadata_mode"] == mode
+    udma = tmp_path / "include/device/gm2gm/engine/shmem_device_udma.h"
+    assert "aclshmemx_udma_get_reduce_nbi(" in udma.read_text(encoding="utf-8")
+    udma.write_text("// SDK without read-with-reduce")
+    with pytest.raises(RuntimeError, match="shmem_device_udma.h"):
+        build.validate_shmem_sdk(tmp_path, pinned)
 
 
 @pytest.mark.parametrize(

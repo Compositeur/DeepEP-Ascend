@@ -1,6 +1,5 @@
 // Shared AIC/AIV schedule for registered W4 panels.
-// Projection tiling follows the DeepEP feat/ep64-ll-optimization study.
-// See ../LICENSE.DeepSeek for the DeepSeek MIT notice for adapted C310 primitives.
+// See ../LICENSE.DeepSeek for the MIT notice covering adapted C310 primitives.
 #pragma once
 #include "mega_moe_panel_buffers.hpp"
 #include "../../common/ascend_timer_v2.hpp"

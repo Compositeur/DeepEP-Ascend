@@ -346,6 +346,34 @@ struct DeepepPrimaryState {
     uint32_t fm_slot = 0;
 };
 
+__aicore__ inline void PreparePeerWriteHeader(__ubuf__ uint64_t* header, GM_ADDR workspace, uint64_t target,
+                                              __gm__ aclshmemi_ubmem_info_t* memory)
+{
+    // SHMEM translates a local symmetric address when constructing the SQE.
+    // The framework output is already a peer VA, so install it only after building the fixed fields.
+    const aclshmemi_udma_addr_ctx_t address{reinterpret_cast<uint64_t>(aclshmemi_get_state()->heap_base), memory->addr};
+    aclshmemi_udma_fill_sqe_base_ctx<uint8_t, aclshmemi_udma_opcode_t::UDMA_OP_WRITE, __ubuf__ aclshmemi_sqe_ctx_t*,
+                                     kUdmaDataRoNoCqeConfig>(reinterpret_cast<__ubuf__ aclshmemi_sqe_ctx_t*>(header),
+                                                             workspace, memory, 0U, address);
+    header[5] = target;
+}
+
+// Copy both spans before publishing any doorbell. The wait releases the UB for reuse.
+__aicore__ inline bool CopyDispatchWqes(__ubuf__ uint8_t* wqes, uint32_t count, __gm__ aclshmemi_udma_wq_ctx_t* ctx,
+                                        uint32_t head)
+{
+    const uint32_t index = head % ctx->depth;
+    const uint32_t first = count < ctx->depth - index ? count : ctx->depth - index;
+    const uint32_t bytes = ctx->wqe_size;
+    auto* ring = reinterpret_cast<__gm__ uint8_t*>(ctx->buf_addr);
+    aclshmemi_udma_copy_wqe_segment(ring + uint64_t(index) * bytes, wqes, 0U, first * bytes, EVENT_ID0);
+    aclshmemi_udma_wait_wqe_copy_from_ub(EVENT_ID0);
+    if (first == count) return false;
+    aclshmemi_udma_copy_wqe_segment(ring, wqes, first * bytes, (count - first) * bytes, EVENT_ID0);
+    aclshmemi_udma_wait_wqe_copy_from_ub(EVENT_ID0);
+    return true;
+}
+
 #include "fm_queue.hpp"
 #include "fm_primary.hpp"
 

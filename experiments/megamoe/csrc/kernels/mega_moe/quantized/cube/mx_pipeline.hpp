@@ -1,5 +1,5 @@
-// MX matrix pipeline. C310 FP4 expansion draws on the DeepEP LL
-// implementation and DeepGEMM-Ascend-public, Copyright (c) 2026 DeepSeek (MIT).
+// MX matrix pipeline with C310 FP4 expansion.
+// Copyright (c) 2026 DeepSeek. MIT license, see ../LICENSE.DeepSeek.
 #pragma once
 
 #include "../common/mega_moe_panel_schedule.hpp"

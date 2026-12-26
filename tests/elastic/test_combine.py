@@ -502,7 +502,6 @@ def payload(source, tokens, generation, hidden=7168):
 def bf16_expert_rows(entries, world, tokens, topk, hidden, seed, device):
     """Generate deterministic BF16 rows selected by source/token/slot.
 
-    Reference: DeepEP-Ascend 4dfccac4, deep_ep/utils/refs.py.
     Calculate the sine in FP32 on the same device as the golden, then cast to
     BF16. Using CPU sine for one side and NPU sine for the other is not valid.
     """
@@ -2558,15 +2557,9 @@ uint32_t completed_head[2]{}, polls[2]{}, copies = 0, checkpoints[2]{};
 uint8_t rings[2][32768 * kWqeBytes]{}, scratch[2 * kWqeBatchScratchBytes]{};
 bool stuck = false, expect_failure = false;
 bool failure_observed = false;
-struct Address {
-    uint8_t logicPos;
-    uint64_t bufferAddr;
-};
-template <class T>
-struct LocalTensor {
-    Address address_{};
-};
-enum class TPosition { VECOUT };
+uint8_t* copy_destination = nullptr;
+const uint8_t* copy_source = nullptr;
+uint32_t copy_size = 0;
 int* aclshmemi_udma_qp_info_fetch()
 {
     return nullptr;
@@ -2595,13 +2588,23 @@ void aclshmemi_kernel_abort(const char*, Args...)
     }
     std::abort();
 }
-void aclshmemi_udma_copy_wqe_from_ub(uint8_t* dst, LocalTensor<uint8_t> src, uint32_t bytes, uint32_t)
+void aclshmemi_udma_copy_wqe_segment(uint8_t* dst, uint8_t* src, uint32_t offset, uint32_t bytes, uint32_t event)
 {
+    assert(event == EVENT_ID0 && !copy_destination && bytes);
+    copy_destination = dst;
+    copy_source = src + offset;
+    copy_size = bytes;
+}
+void aclshmemi_udma_wait_wqe_copy_from_ub(uint32_t event)
+{
+    assert(event == EVENT_ID0 && copy_destination);
+    std::memcpy(copy_destination, copy_source, copy_size);
+    copy_destination = nullptr;
     ++copies;
-    std::memcpy(dst, reinterpret_cast<void*>(src.address_.bufferAddr), bytes);
 }
 void aclshmemi_udma_post_send_update_info(uint32_t head, Context*, aclshmemi_udma_queue_state_t* q)
 {
+    assert(!copy_destination);
     assert(uint32_t(head - q->sq_tail) < shm::UDMA_SQ_BASKBLK_CNT);
     q->sq_head = head;
 }
@@ -2794,10 +2797,11 @@ void run()
     assert(polls[0] == 0);
     reset(32760);
     b.state[0].pending_count = 32;
-    std::memset(scratch, 0x5a, 32 * kWqeBytes);
+    for (uint32_t i = 0; i < 32 * kWqeBytes; ++i) scratch[i] = uint8_t(i / kWqeBytes + 1);
     b.FlushLane(0, 8, scratch);
     assert(copies == 2 && polls[0] == 0);
-    for (uint32_t i = 0; i < 32 * kWqeBytes; ++i) assert(rings[0][(32760 * kWqeBytes + i) % sizeof(rings[0])] == 0x5a);
+    for (uint32_t i = 0; i < 32 * kWqeBytes; ++i)
+        assert(rings[0][(32760 * kWqeBytes + i) % sizeof(rings[0])] == scratch[i]);
     reset();
     simulate(256);
     simulate(257);

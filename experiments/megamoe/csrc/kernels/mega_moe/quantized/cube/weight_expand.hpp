@@ -1,4 +1,4 @@
-// C310 nibble unpack sequence adapted from DeepGEMM-Ascend-public via DeepEP.
+// C310 nibble unpack sequence for packed weights.
 // Copyright (c) 2026 DeepSeek. MIT license, see ../LICENSE.DeepSeek.
 #pragma once
 

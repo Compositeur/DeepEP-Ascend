@@ -140,6 +140,7 @@ bash experiments/megamoe/scripts/build.sh
 | 场景 | 接口 |
 | --- | --- |
 | DeepEP Prefill / Decode | `deep_ep.ElasticBuffer.dispatch()` / `combine()` |
+| Global Clos 冗余专家梯度归约 | [`ElasticBuffer.lb_reduce_grads()`](docs/api.md#global-clos-冗余专家梯度归约) |
 | MegaMoE Prefill / Decode（实验性） | `deep_ep_experimental.megamoe.fp8_fp4_mega_moe()` |
 | MegaMoE BF16 推理与训练（实验性） | `deep_ep_experimental.megamoe.bf16_mega_moe()` |
 
@@ -349,7 +350,7 @@ buffer.destroy()
 
 ---
 
-感谢 [DeepSeek DeepEP](https://github.com/deepseek-ai/DeepEP) 提供上游 EP 接口与工作流参考，以及参与本项目的昇腾通信和计算库贡献者。
+感谢参与本项目的昇腾通信和计算库贡献者。
 
 ## 许可证
 

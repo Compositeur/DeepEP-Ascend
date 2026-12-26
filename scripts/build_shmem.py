@@ -91,6 +91,7 @@ def prepare(root=ROOT, *, rebuild=False, if_needed=False, allow_local_changes=Fa
         path = source / name
         if path.resolve() != path:
             raise RuntimeError(f"Refusing SHMEM build through a symlink: {path}")
+    metadata_mode = "dynamic" if enable_device_symbol else "fixed"
     manifest = source / "install/shmem/deepep-sdk.json"
     if if_needed and not rebuild and manifest.is_file():
         identity = json.loads(manifest.read_text(encoding="utf-8"))
@@ -99,7 +100,7 @@ def prepare(root=ROOT, *, rebuild=False, if_needed=False, allow_local_changes=Fa
             "cann_timestamp": version.get("timestamp", "unknown"),
             "target": lock["target"],
             "source_patches": patches,
-            "metadata_mode": "dynamic" if enable_device_symbol else "fixed",
+            "metadata_mode": metadata_mode,
         }
         if identity.get("revision") != revision or identity.get("build") != expected_build:
             raise RuntimeError(
@@ -138,8 +139,7 @@ def prepare(root=ROOT, *, rebuild=False, if_needed=False, allow_local_changes=Fa
         build_env["PATH"] = git_dir + os.pathsep + build_env.get("PATH", os.defpath)
         # -e 防止上游中间命令失败后继续打包，随后误登记旧库为成功产物。
         subprocess.run(
-            ["bash", "-e", "scripts/build.sh", "-soc_type", lock["target"]]
-            + (["-enable_device_symbol"] if enable_device_symbol else []),
+            ["bash", "-e", "scripts/build.sh", "-soc_type", lock["target"]] + (["-clean"] if rebuild else []),
             cwd=source,
             env=build_env,
             check=True,
@@ -150,12 +150,13 @@ def prepare(root=ROOT, *, rebuild=False, if_needed=False, allow_local_changes=Fa
     manifest = record(
         sdk,
         revision,
+        metadata_mode=metadata_mode,
         build_info={
             "cann_version": version["Version"],
             "cann_timestamp": version.get("timestamp", "unknown"),
             "target": lock["target"],
             "source_patches": patches,
-            "metadata_mode": "dynamic" if enable_device_symbol else "fixed",
+            "metadata_mode": metadata_mode,
         },
     )
     print(f"[SHMEM] SDK identity: {manifest}", flush=True)

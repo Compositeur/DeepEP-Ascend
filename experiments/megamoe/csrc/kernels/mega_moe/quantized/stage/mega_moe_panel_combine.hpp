@@ -1,6 +1,6 @@
-// Row-striped panel return pipeline. The C310 queue format and
-// segment sentinel protocol follow the DeepEP LL study (DeepSeek 2026,
-// MIT, see ../LICENSE.DeepSeek). The two result banks must start filled with 0xff.
+// Row-striped panel return pipeline. Fill both result banks with 0xff
+// before the first transfer so every segment starts with the sentinel.
+// Copyright (c) 2026 DeepSeek. MIT license, see ../LICENSE.DeepSeek.
 #pragma once
 #include "../common/mega_moe_panel_schedule.hpp"
 #include <type_traits>

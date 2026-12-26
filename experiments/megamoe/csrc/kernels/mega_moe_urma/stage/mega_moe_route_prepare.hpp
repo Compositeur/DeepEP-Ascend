@@ -133,7 +133,7 @@ __aicore__ inline void WaitAivResetDone(const Arguments& a)
 }
 
 // ============================================================================
-// SIMT RoutePrepare & RouteSummary (DeepGEMM-Ascend style __simt_vf__ routing)
+// SIMT RoutePrepare and RouteSummary use __simt_vf__ routing.
 // Single caller-provided UB base pointer -> zero static SIMT UB & zero stack spill.
 // Zero spin-wait loops inside __simt_vf__ (all barriers/waits stay in scalar AIV).
 // ============================================================================

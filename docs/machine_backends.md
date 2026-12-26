@@ -30,8 +30,8 @@ V1 的 `deep_ep.buffers.legacy` 仅保留兼容导入，不存放另一份算子
 作为兼容入口转发到同一套实现，构造 Buffer 时仍自动选择机型。兼容映射集中在
 `ascend_deepep/__init__.py`，旧子模块动态注册，访问导出对象时才加载对应实现，
 不再为每个旧路径保留单独的转发文件。兼容入口不包含
-另一份原生库，也不恢复已移除的参数。安装时同一 Python 环境只保留一种 DeepEP
-发行包；官方 DeepEP 与本仓共享 `deep_ep` 导入名，应使用独立环境。
+另一份原生库，也不恢复已移除的参数。为避免 `deep_ep` 导入冲突，共用该导入名的发行包
+应分别安装在独立的 Python 环境中。
 
 公开 Config 默认使用 32 AIV。Clos V1 未传 Config 时使用 `set_num_sms` 设置的
 当前核数，初始值为 32；V2 fresh dispatch 的默认核数为 32，cached dispatch 和

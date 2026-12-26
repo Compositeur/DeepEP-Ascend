@@ -36,12 +36,8 @@ __aicore__ inline void IssueFmRows(DeepepSecondaryState& s, uint32_t peer, __ubu
             trap();
             return;
         }
-        aclshmemi_udma_fill_sqe_base_ctx<uint8_t, aclshmemi_udma_opcode_t::UDMA_OP_WRITE, __ubuf__ aclshmemi_sqe_ctx_t*,
-                                         kUdmaDataRoNoCqeConfig>(
-            reinterpret_cast<__ubuf__ aclshmemi_sqe_ctx_t*>(header), target,
-            aclshmemi_udma_get_mem_info(info, slot, 0U), 0U);
-        // WQE word5 caches the live peer base for this invocation only.
-        header[5] = reinterpret_cast<uint64_t>(target);
+        PreparePeerWriteHeader(header, s.workspace, reinterpret_cast<uint64_t>(target),
+                               aclshmemi_udma_get_mem_info(info, slot, 0U));
         s.fm_context = reinterpret_cast<uint64_t>(ctx);
         s.fm_queue = ctx->state_addr;
         s.fm_slot = slot;

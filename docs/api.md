@@ -30,13 +30,13 @@ Mesh+Clos 和 CLOS 共用 `deep_ep.EventHandle`、`deep_ep.EventOverlap`。旧�
 事件操作只加载 Torch/torch_npu，不要求加载某个通信后端的原生扩展。
 
 V1 的 `previous_event` 使用 `EventOverlap`，V2 使用 `EventHandle`；统一类型不改变两者的
-参数约定。`EventOverlap()` / `EventOverlap(None)` 与官方一样允许构造，空包装退出
+参数约定。`EventOverlap()` 和 `EventOverlap(None)` 都会创建空包装。空包装退出
 `with` 时不等待，显式 `current_stream_wait()` / `wait()` 则触发断言。构造器不对非空
 事件做额外类型限制，等待时调用其 `current_stream_wait()` 方法。
 
 Mesh+Clos 与 Direct 的同步调用均先建立计算流依赖，再返回 `event=None` 的包装；异步调用返回
 有效事件。hook 成功执行一次后清除，等待返回 hook 的结果。`release_handle=True`
-清除事件与内部资源，但保留用户传入的 `extra_tensors`，与官方保持一致。NPU Tensor
+清除事件与内部资源，但保留用户传入的 `extra_tensors`。NPU Tensor
 的生产/消费流登记和后端资源保活作为内部适配保留，不改变这些公共语义。
 
 ## 独立 permute / unpermute
@@ -129,6 +129,43 @@ combine 先完整生成连续 unpermute 输出，再使用普通 combine 发送�
 
 库不创建或销毁调用方的进程组，不初始化、重置或释放调用方的 NPU 设备。使用和销毁 Buffer 时保持创建时的设备与 ACL context。
 
+### Global Clos 冗余专家梯度归约
+
+Ascend 950 的 Global Clos V2 UDMA 后端提供 `ElasticBuffer.lb_reduce_grads`。当前要求 `enable_fast_recovery=False`。
+
+```python
+done = buffer.lb_reduce_grads(
+    redundant_expert_grads, expert_grads, redundancy_mapping,
+    num_sms=0, previous_event=None,
+)
+done.wait()
+```
+
+所有 rank 按同一顺序调用，使用相同的形状、映射和 `num_sms`。设 EP 组有 P 个 rank，每卡持有 L 个原始专家和 R 个冗余槽，H 是展平后的每行元素数。
+
+| 参数 | 约束 |
+| --- | --- |
+| `redundant_expert_grads` | FP32 `[R, H]`，只读，允许 R 为零 |
+| `expert_grads` | FP32 `[L, H]`，L 为正，保留原值并原位累加，不能与两个输入重叠 |
+| `redundancy_mapping` | INT32 `[P, R]`，所有 rank 上内容相同，空槽填 `-1` |
+
+当 `mapping[b, s] = g` 时，rank b 的第 s 行加到 rank `g // L` 的第 `g % L` 行。同卡和重复槽逐项累加。除 `-1` 外，编号必须在 `[0, P * L)` 内，越界会触发设备错误。两个梯度张量均可使用普通 NPU 存储，起始地址及每行字节数按 32 字节对齐，H 为正且是 8 的倍数。三个张量必须在当前 NPU 上连续存储。
+
+`num_sms` 按 AI Core 计，0 默认使用 1 个 AI Core（2 个 AIV）。通信流等待传入的 `EventHandle`，省略时等待当前流。读取结果或修改输入前，在使用方流上调用返回的 `EventOverlap.wait()`。再次调用会在已有结果上继续累加。
+
+#### 实现与验证
+
+每个 rank 分窗将冗余梯度写入对称工作区。原始专家所在 rank 按槽位遍历，从下一个 rank 开始轮转，最后处理同卡槽。每个远端请求由一个 AIV 调用 [SHMEM 读归约接口](https://gitcode.com/cann/shmem/commit/e45754ecf0ee8d09f53d4592faf9d9ac1fd6528a) `aclshmemx_udma_get_reduce_nbi<float, ACLSHMEMX_REDUCE_ADD>`，把远端对称源直接加到本地 `expert_grads`。每次调用后用 `aclshmemx_udma_quiet(peer)` 等待完成，避免同一目标行的更新重叠。同卡槽使用本地 FP32 原子加。所有 rank 完成读取后才能复用窗口。
+
+扣除控制区和 notify 数据后，对称工作区至少需要 32 字节。单行可跨窗口，每个请求最多传输 256 MiB，长度参数按 FP32 元素数计。改变累加次序可能影响 FP32 末位。请使用[锁定版本](../dependencies.lock.json)重新构建 SHMEM SDK 和 wheel。当前尚未完成 Ascend 950 实卡验证。
+
+在源码目录执行主机调度测试。安装 wheel 并配置 Global Clos 环境后，至少用两卡验证。四卡用例还会检查三个远端向一个原始专家按序累加的结果。
+
+```bash
+python -m pytest -q tests/runtime/test_reduce_grads_host.py
+torchrun --standalone --nproc-per-node=4 tests/clos/source/test_reduce_grads.py
+```
+
 ### 容量与运行时
 
 #### Global Clos 多 Buffer
@@ -219,9 +256,7 @@ cached combine 复用 handle 的计数和布局，通过通信流上的 barrier 
 
 ## 接口兼容范围
 
-接口参考固定到 [DeepSeek DeepEP a56d6156](https://github.com/deepseek-ai/DeepEP/tree/a56d6156febcd9976e55adc85b5155bfac9f28f8)。[机器可读契约](../tests/api/api_contract.json)保存所选对象的参数、默认值、参考源码及哈希；它描述经过平台适配的接口，不代表上游全部 API 或行为均受支持。
-
-这里保留 V1 Buffer 与旧版 V2 ElasticBuffer，不是升级为官方最新的 EPBuffer/V2.5。
+本项目提供 V1 `Buffer` 和 V2 `ElasticBuffer`。[机器可读契约](../tests/api/api_contract.json)记录公开对象的参数和默认值。各后端支持的操作见本页公共对象表和[机型后端说明](machine_backends.md)。
 
 容量和开关名称不承诺同名对象属性，也不代表对应通信路径已启用。V1 的 `num_qps_per_rank` 仅接受默认值 24；Elastic 构造接受 `num_allocated_qps=0/6`，HT 调用接受 `num_qps=0/2`，LL 调用只接受 0。QP 不作为所有 DMA 引擎的统一资源计数。
 

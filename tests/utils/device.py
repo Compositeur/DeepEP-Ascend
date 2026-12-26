@@ -66,7 +66,7 @@ def _semantic_counts(handle, fallback, alignment):
 
 
 def cast_to_fp8(torch, x):
-    """Pinned upstream per-token/per-128 E4M3FN representation."""
+    """Quantize each token to E4M3FN in groups of 128 columns."""
     n, hidden = x.shape
     aligned = (hidden + 127) // 128 * 128
     padded = torch.nn.functional.pad(x, (0, aligned - hidden), value=0)

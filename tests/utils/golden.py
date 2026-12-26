@@ -25,8 +25,8 @@ def _upstream_benchmark(case):
     quantized_x = emulate_upstream_case(case)
     quantized_case = replace(case, x=quantized_x)
     values, weights = expected_expert_combine(quantized_case)
-    # Pinned upstream tests restore FP8 dispatch to BF16 and use BF16 combine
-    # tensors.  Record the observable output dtype, not an ideal FP64 sum.
+    # Both dispatch paths use BF16 combine tensors. Round the final sum
+    # to the output dtype before recording it.
     values = tuple(tuple(tuple(quantize_bfloat16(value) for value in row) for row in rank) for rank in values)
     return values, weights
 

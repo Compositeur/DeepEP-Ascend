@@ -4,7 +4,7 @@
 """Layered EP matrices for CPU reference and NPU qualification.
 
 The reference matrix isolates dimensions and remains practical on CPU. The
-device matrix contains only upstream-valid V2 combine shapes (H % 256 == 0)
+device matrix uses V2 combine shapes with H divisible by 256
 and is intended to be executed once for each torchrun world size.
 """
 

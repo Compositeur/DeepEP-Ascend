@@ -1,7 +1,7 @@
 # Copyright (c) 2026, Lu Lu
 # Modified by ryan_li 2026
 
-"""Installed-wheel LL functional/performance ST, modeled on DeepEP test_ep.py.
+"""Functional and performance tests for LL operations in the installed wheel.
 
 Run explicitly; ordinary pytest never initializes NPU devices from this module.
 Use --help for launch, configuration, and profiling options.
@@ -334,7 +334,7 @@ def parse_args(argv=None):
 
 
 def launch_config(args, environ):
-    """Support DeepEP-style node identities and torchrun process identities."""
+    """Support node identities and torchrun process identities."""
     if "LOCAL_RANK" in environ:
         if not all(key in environ for key in ("RANK", "WORLD_SIZE")):
             raise ValueError("torchrun requires RANK, WORLD_SIZE and LOCAL_RANK")

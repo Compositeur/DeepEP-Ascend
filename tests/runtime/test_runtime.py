@@ -143,7 +143,7 @@ def test_duck_typed_event_release_and_hook_result():
     overlap.current_stream_wait(release_handle=True)
     assert overlap.event is None and overlap.extra_tensors is retained
     with overlap:
-        pass  # A released wrapper is also an empty wrapper upstream.
+        pass  # Releasing the event leaves an empty wrapper.
     with pytest.raises(AssertionError):
         overlap.current_stream_wait()
     invalid = events.EventOverlap(object())

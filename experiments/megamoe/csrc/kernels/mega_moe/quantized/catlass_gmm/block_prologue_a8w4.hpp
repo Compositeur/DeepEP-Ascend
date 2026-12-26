@@ -300,7 +300,7 @@ public:
 
         AscendC::Reg::Duplicate<int8_t, AscendC::Reg::MaskMergeMode::ZEROING>(wShrReg, E2M1_SHIFT_RIGHT_SIZE, preg);
         // uint16(4) 在相邻两个 byte lane 中产生 [4,0]，对应低/高 nibble。
-        // 参考 DeepSeek 的交替移位方式，避免分别右移后再 Select；NZ 地址和缩放不变。
+        // 交替移位可省去分别右移后的 Select，NZ 地址和缩放不变。
         AscendC::Reg::Duplicate<uint16_t, AscendC::Reg::MaskMergeMode::ZEROING>(
             (AscendC::Reg::RegTensor<uint16_t>&)wShlReg, static_cast<uint16_t>(SHIFT_LEFT_SIZE), pregVsel);
         AscendC::Reg::Duplicate<int8_t, AscendC::Reg::MaskMergeMode::ZEROING>(wAndReg, E2M1_AND_MASK, preg);

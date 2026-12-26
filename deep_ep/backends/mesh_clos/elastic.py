@@ -1,6 +1,6 @@
 # Copyright (c) 2026, Lu Lu
 
-# API signatures adapted from DeepSeek DeepEP; see third-party/deepseek-deepep.LICENSE.
+# See third-party/README.md for the API signatures' MIT license and provenance.
 """V2 expanded dispatch/combine and their Notify metadata orchestration."""
 
 from __future__ import annotations
@@ -181,7 +181,7 @@ class EPHandle(metaclass=HandleSelector):
 
     @property
     def num_sms(self):
-        """The saved AIV count; the upstream name does not change its unit."""
+        """Return the configured number of AIVs."""
         return self.num_compute_units
 
     @num_sms.setter

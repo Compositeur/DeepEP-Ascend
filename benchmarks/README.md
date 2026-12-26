@@ -25,7 +25,7 @@ python -m benchmarks.bench_ep --dry-run --operation roundtrip \
   --tokens-per-rank 16,0 --route duplicate --output-dir benchmark-runs/plan-001
 ```
 
-`--config <file.json>` 与 `--preset` 二选一，显式 CLI 字段覆盖配置。指定输出目录时必须使用新路径。dry-run 输出 `status=planned`，保存配置和计划，不生成时延、带宽或性能 CSV。`upstream-*` 只是固定上游典型规模的规划样本，不是设备支持或性能基线。
+`--config <file.json>` 与 `--preset` 二选一，显式 CLI 字段覆盖配置。指定输出目录时必须使用新路径。dry-run 输出 `status=planned`，保存配置和计划，不生成时延、带宽或性能 CSV。`upstream-*` 预设仅用于规划典型规模的测试，不能据此推断设备支持范围或性能基线。
 
 ## 配置
 

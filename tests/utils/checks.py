@@ -34,7 +34,7 @@ def assert_dispatch(case, rank, expanded, x, indices, weights, counts):
             assert len(indices[i]) == case.topk, "Index width differs"
             if weights is not None:
                 assert len(weights[i]) == case.topk, "Weight width differs"
-            # Nonlocal slots have unspecified dispatch weight values upstream.
+            # Dispatch weights are unspecified for nonlocal slots.
             # Check local weights and all indices; never rely on masked values.
             values = (
                 None

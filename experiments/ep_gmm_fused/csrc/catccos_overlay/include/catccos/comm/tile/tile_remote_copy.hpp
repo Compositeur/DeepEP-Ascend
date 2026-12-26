@@ -294,9 +294,9 @@ struct TileRemoteCopy<ArchTag, IsDynamic_, SrcType_, DstType_, TileShape_, detai
         uint32_t stride = srcLayout.stride(0);
         uint64_t messageLen =
             repeat * stride * Catlass::SizeOfBits<ElementSrc>::value / Catlass::SizeOfBits<uint8_t>::value;
-        auto ptr = shmem_ptr((__gm__ void*)srcTensor.GetPhyAddr(), peerIdx);
-        aclshmemi_roce_read((__gm__ uint8_t*)(dstTensor.GetPhyAddr()), (__gm__ uint8_t*)ptr, peerIdx, 0, messageLen,
-                            ubLocal64, ubLocal32, 0);
+        // The RoCE backend translates the symmetric address into the peer's registered region.
+        aclshmemi_roce_read((__gm__ uint8_t*)dstTensor.GetPhyAddr(), (__gm__ uint8_t*)srcTensor.GetPhyAddr(), peerIdx,
+                            0, messageLen, ubLocal64, ubLocal32, 0);
 
         aclshmemi_roce_quiet(peerIdx, 0, ubLocal64, ubLocal32, 0);
     }
@@ -371,9 +371,9 @@ struct TileRemoteCopy<ArchTag, IsDynamic_, SrcType_, DstType_, TileShape_, detai
         uint32_t stride = srcLayout.stride(0);
         uint64_t messageLen =
             repeat * stride * Catlass::SizeOfBits<ElementSrc>::value / Catlass::SizeOfBits<uint8_t>::value;
-        auto ptr = shmem_ptr((__gm__ void*)dstTensor.GetPhyAddr(), peerIdx);
-        aclshmemi_roce_write((__gm__ uint8_t*)ptr, (__gm__ uint8_t*)(srcTensor.GetPhyAddr()), peerIdx, 0, messageLen,
-                             ubLocal64, ubLocal32, 0);
+        // The RoCE backend translates the symmetric address into the peer's registered region.
+        aclshmemi_roce_write((__gm__ uint8_t*)dstTensor.GetPhyAddr(), (__gm__ uint8_t*)srcTensor.GetPhyAddr(), peerIdx,
+                             0, messageLen, ubLocal64, ubLocal32, 0);
 
         aclshmemi_roce_quiet(peerIdx, 0, ubLocal64, ubLocal32, 0);
     }

@@ -223,7 +223,7 @@ def test_backend_dispatch_ranges_and_fallbacks(monkeypatch):
     assert backend_mod.select_call_backend(buf, 2048, shared_dtype=torch.float8_e4m3fn) == "urma"
     assert backend_mod.select_call_backend(buf, 2048, compute_replay=True) == "mte"
 
-    # EP4 deepseek_v4_pro (I=3072, K=6, S=0: min_bs=4096)
+    # EP4 with I=3072, K=6 and S=0 switches to URMA at BS=4096.
     buf_ds_ep4 = SimpleNamespace(
         _urma_capable=True,
         _mte_capable=True,
@@ -256,7 +256,7 @@ def test_backend_dispatch_ranges_and_fallbacks(monkeypatch):
     assert backend_mod.select_session_backend(ext, 4, 352, 4096, 8, 4096, 1536, "fp8xfp4", 1) == "mte"
     assert backend_mod.select_call_backend(buf, 1024) == "mte"
 
-    # MTE 1 GiB SHMEM overflow fallback on EP8 deepseek_v4_pro_shared1 in auto mode (while piercing 'mte' stays 'mte'):
+    # EP8 with one shared expert exceeds the 1 GiB MTE limit. Only auto mode switches to URMA.
     monkeypatch.delenv("DEEPEP_MEGAMOE_BACKEND", raising=False)
 
     def _mock_buffer_size(world, local_experts, tokens, topk, hidden, req_opt=False, backend="mte", pre_quant=False):

@@ -27,6 +27,11 @@ enum aclshmem_config_state_t : uint32_t {
 struct aclshmemx_uniqueid_t {
     char bytes[128]{};
 };
+struct aclshmem_udma_qp_config_t {
+    uint32_t peer_count = 0;
+    uint32_t words_per_peer = 0;
+    const uint64_t* qp_bitmap = nullptr;
+};
 struct aclshmemx_init_attr_t {
     uint64_t instance_id = 0;
     int my_pe = 0;
@@ -40,7 +45,12 @@ struct aclshmemx_init_attr_t {
     } option_attr;
     struct {
         aclshmem_config_state_t udma_shared_jetty = ACLSHMEM_CONFIG_DEFAULT;
+        uint32_t udma_qp_num = 0;
+        const aclshmem_udma_qp_config_t* udma_qp_config = nullptr;
     } runtime_config;
+    struct {
+        uint32_t sync_timeout_us = 0;
+    } timeout_config;
 };
 int aclshmemx_init_status();
 int aclshmemx_init_attr(int, aclshmemx_init_attr_t*);
@@ -58,8 +68,6 @@ struct aclshmemx_buffer_desc_t {
 int aclshmemx_init_attr_with_buffers(int, aclshmemx_init_attr_t*, const aclshmemx_buffer_desc_t*, size_t);
 void* aclshmemx_get_buffer_ptr(const void*);
 int aclshmem_finalize();
-int aclshmemx_set_qp_num(data_op_engine_type_t, uint32_t);
-int aclshmemx_set_udma_peer_qp_masks(const uint64_t*, uint32_t);
 
 int aclshmemx_instance_ctx_set(uint64_t);
 int aclshmemx_finalize(uint64_t);

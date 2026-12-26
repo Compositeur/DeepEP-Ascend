@@ -194,7 +194,7 @@ def byte_ledger(counts, rank, *, tokens, hidden, topk, dtype, idx_bytes, op):
     weights = remote_rows * topk * 4 if op == "combine_weighted" else remote_slots * 4 if fresh else 0
     # Peer scheduling publishes one uint64 SO marker per non-self peer, even if empty.
     markers = (world - 1) * 8
-    # DeepEP-Ascend tests/ep/test_ep.py uses handle num_recv_tokens INCLUDING self.
+    # The handle's num_recv_tokens includes rows sent to the local rank.
     # Cached dispatch deliberately keeps the same logical numerator as fresh,
     # although this benchmark's cached path only transmits x/scales.
     logical_rows = sum(counts["rows"][p][rank] for p in range(world))

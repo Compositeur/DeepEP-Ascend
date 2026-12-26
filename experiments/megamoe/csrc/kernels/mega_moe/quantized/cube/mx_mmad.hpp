@@ -1,4 +1,4 @@
-// C310 MX instruction sequences adapted from DeepGEMM-Ascend-public via DeepEP.
+// C310 MX matrix multiply-accumulate instructions.
 // Copyright (c) 2026 DeepSeek. MIT license, see ../LICENSE.DeepSeek.
 #pragma once
 

@@ -1,7 +1,7 @@
 # Copyright (c) 2026, Lu Lu
 # Modified by Jimsu7 2026
 
-"""DeepEP-compatible tensor and arithmetic helpers for Ascend."""
+"""Tensor and arithmetic helpers for Ascend."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ import torch
 
 
 def calc_diff(x: torch.Tensor, y: torch.Tensor) -> float:
-    """Return DeepEP's normalized tensor difference metric."""
+    """Return the normalized difference after shifting both tensors by one."""
 
     x_value, y_value = x.double() + 1, y.double() + 1
     denominator = (x_value * x_value + y_value * y_value).sum()
@@ -20,7 +20,7 @@ def calc_diff(x: torch.Tensor, y: torch.Tensor) -> float:
 
 
 def safe_div(a, b) -> float:
-    """Divide while retaining DeepEP's zero-over-zero convention."""
+    """Return zero for scalar zero divided by zero."""
 
     try:
         return a / b

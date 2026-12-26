@@ -225,40 +225,20 @@ def checked_run(argv, **kwargs):
     subprocess.run([str(arg) for arg in argv], check=True, timeout=1800, **kwargs)
 
 
-def shmem_metadata_mode(root):
-    header = Path(root) / "include/host_device/shmem_common_macros.h"
-    if not header.is_file():
-        return "fixed"
-    definitions = re.findall(r"^\s*#define\s+ACLSHMEM_DYNAMIC_META\s+([^\r\n]+)", header.read_text(), re.M)
-    if not definitions:
-        return "fixed"
-    if len(definitions) != 1 or definitions[0].strip() not in ("0", "1"):
-        raise RuntimeError("Invalid SHMEM metadata mode in installed header")
-    return "dynamic" if definitions[0].strip() == "1" else "fixed"
-
-
-def shmem_sdk_inputs(root):
+def shmem_sdk_inputs(root, metadata_mode):
     root = Path(root)
     files = {path for sub in ("include", "src") for path in (root / sub).rglob("*") if path.suffix in {".h", ".hpp"}}
     files.add(root / "lib/libshmem.so")
-    if shmem_metadata_mode(root) == "dynamic":
+    if metadata_mode == "dynamic":
         files.update((root / "lib/libshmem_device.a", root / "src/host_device/shmem_device_symbol.h"))
     return sorted(files)
 
 
 def validate_shmem_headers(root, expected):
-    mode = shmem_metadata_mode(root)
-    headers = dict(expected["header_sha256_lf"])
-    if mode == "dynamic":
-        overrides = expected.get("dynamic_header_sha256_lf")
-        if not overrides:
-            raise RuntimeError("Pinned SHMEM SDK does not support dynamic metadata")
-        headers.update(overrides)
-    for relative, digest in headers.items():
+    for relative, digest in expected["header_sha256_lf"].items():
         data = (Path(root) / "include" / relative).read_bytes().replace(b"\r\n", b"\n")
         if hashlib.sha256(data).hexdigest() != digest:
             raise RuntimeError(f"SHMEM public API differs from the pinned SDK: {relative}")
-    return mode
 
 
 def validate_shmem_sdk(root, expected):
@@ -270,11 +250,15 @@ def validate_shmem_sdk(root, expected):
         raise ValueError("Invalid SHMEM SDK manifest")
     if sdk.get("revision") != expected["revision"]:
         raise RuntimeError("SHMEM SDK source revision differs from dependencies.lock.json")
-    mode = validate_shmem_headers(root, expected)
-    if sdk.get("metadata_mode", "fixed") != mode:
-        raise RuntimeError("SHMEM metadata mode differs from SDK identity")
+    validate_shmem_headers(root, expected)
+    # Fixed and dynamic images now use the same SDK headers. Only dynamic
+    # builds register and link the device archive.
+    mode = sdk.get("metadata_mode", "fixed")
+    build = sdk.get("build", {})
+    if not isinstance(build, dict) or mode not in ("fixed", "dynamic") or build.get("metadata_mode", mode) != mode:
+        raise RuntimeError("Invalid SHMEM metadata mode in SDK identity")
     if mode == "dynamic":
-        required = {path.relative_to(Path(root)).as_posix() for path in shmem_sdk_inputs(root)}
+        required = {path.relative_to(Path(root)).as_posix() for path in shmem_sdk_inputs(root, mode)}
         if not required.issubset(sdk.get("sha256", {})):
             raise RuntimeError("Dynamic SHMEM SDK manifest must cover device archive and headers")
     for relative, digest in sdk["sha256"].items():
@@ -396,12 +380,13 @@ def build_configuration(environment=None):
     if not library.is_file():
         raise RuntimeError(f"SHMEM SDK is missing {library}")
     sdk = validate_shmem_sdk(sdk_root, lock["shmem"])
+    metadata_mode = sdk.get("metadata_mode", "fixed")
     result["shmem"] = {
-        "metadata_mode": sdk.get("metadata_mode", "fixed"),
+        "metadata_mode": metadata_mode,
         "revision": sdk["revision"],
         "sha256": {
             path.relative_to(sdk_root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
-            for path in shmem_sdk_inputs(sdk_root)
+            for path in shmem_sdk_inputs(sdk_root, metadata_mode)
         },
     }
     result["pybind11"] = __import__("pybind11").__version__

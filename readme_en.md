@@ -151,6 +151,7 @@ The script prepares the dependencies and installs a MegaMoE wheel with W4A8, W8A
 | Workload | Interface |
 | --- | --- |
 | DeepEP prefill / decode | `deep_ep.ElasticBuffer.dispatch()` / `combine()` |
+| Global Clos redundant expert gradients | [`ElasticBuffer.lb_reduce_grads()`](docs/api.md#global-clos-冗余专家梯度归约) |
 | MegaMoE prefill / decode (experimental) | `deep_ep_experimental.megamoe.fp8_fp4_mega_moe()` |
 | MegaMoE BF16 inference and training (experimental) | `deep_ep_experimental.megamoe.bf16_mega_moe()` |
 
@@ -360,7 +361,7 @@ W4A8 supports prefill and decode. BF16 inference and training share a forward in
 
 ---
 
-We thank [DeepSeek DeepEP](https://github.com/deepseek-ai/DeepEP) for the upstream EP interface and workflow reference, and the Ascend communication and compute library contributors supporting this project.
+We thank the contributors to the Ascend communication and compute libraries that support this project.
 
 ## License
 

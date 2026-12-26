@@ -114,7 +114,7 @@ def test_linked_include_tree_and_cycle(tmp_path):
 def dynamic_sdk(jit_package):
     package, sdk, cann, native, record = jit_package
     (cann / "asc/include/adv_api").mkdir(parents=True)
-    (sdk / "include/host_device/shmem_common_macros.h").write_text("#define ACLSHMEM_DYNAMIC_META 1\n")
+    (sdk / "include/host_device/shmem_common_macros.h").write_text("// shared SDK header\n")
     (sdk / "src/host_device/shmem_device_symbol.h").write_bytes(b"registrar header")
     (package / ".libs/libshmem_device.a").write_bytes(b"first")
     native.shmem_dynamic_meta = True
@@ -204,7 +204,7 @@ def test_dynamic_device_archive_participates_in_jit_cache_identity(dynamic_sdk):
         jit._configuration(dynamic, package)
     record()  # The new wheel was built with this archive.
     assert jit._configuration(dynamic, package)[1] != first
-    (sdk / "include/host_device/shmem_common_macros.h").write_text("#define ACLSHMEM_DYNAMIC_META 0\n")
+    (sdk / "include/host_device/shmem_common_macros.h").write_text("// changed SDK header\n")
     with pytest.raises(RuntimeError, match="shmem_common_macros.h"):
         jit._configuration(dynamic, package)
 

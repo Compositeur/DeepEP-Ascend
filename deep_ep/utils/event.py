@@ -1,8 +1,8 @@
 # Copyright (c) 2026, Lu Lu
 # Modified by nino888 2026
 
-# API signatures adapted from DeepSeek DeepEP; see third-party/deepseek-deepep.LICENSE.
-"""NPU events and upstream-compatible overlap wrappers for both backends."""
+# See third-party/README.md for the API signatures' MIT license and provenance.
+"""NPU events and overlap wrappers shared by both backends."""
 
 from __future__ import annotations
 

@@ -1,7 +1,7 @@
 """Public parameter naming and compatibility policy.
 
-Public signatures retain upstream spellings; existing Ascend spellings remain
-accepted as aliases. Explicit mappings live beside the wrapped APIs.
+Public signatures accept existing Ascend spellings as aliases.
+Explicit mappings live beside the wrapped APIs.
 ``num_sms`` and its ``num_compute_units`` alias count AIVs in this project;
 Config also accepts ``num_aiv``. A value of 32 means 32 AIVs, with no AI-core
 conversion. This also applies to the corresponding setters and core-count queries.
@@ -50,7 +50,7 @@ def keyword_aliases(function, aliases):
 
 
 def public_keywords(function, names, *, aliases=None):
-    """Publish upstream names, accepting existing implementation names as aliases.
+    """Expose public keywords and accept implementation names as aliases.
 
     ``names`` maps public keywords to implementation keywords. Extra aliases
     do not affect the published signature. Values and defaults are never scaled.

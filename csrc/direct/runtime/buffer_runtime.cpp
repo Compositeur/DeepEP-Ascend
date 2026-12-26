@@ -9,10 +9,13 @@
 #include <stdexcept>
 #include <utility>
 
+#include <ATen/MemoryOverlap.h>
 #include <acl/acl.h>
 
 #include "common/check.h"
 #include "common/dispatch_output.h"
+#include "common/launch.h"
+#include "common/udma_schedule.h"
 #include "common/platform.h"
 #include "common/types.h"
 #ifndef DEEPEP_DISPATCH_AOT
@@ -692,6 +695,48 @@ std::tuple<torch::Tensor, c10::optional<torch::Tensor>> BufferRuntime::Unpermute
     return ascend_deepep::ops::Unpermute(x, topk_weights, expanded_values, recv_to_expanded_idx, num_aiv,
                                          RequireShmem().FftsAddr(), allocation_stream_id, single_source_slots,
                                          rank_prefix_matrix, static_cast<int>(rank_), static_cast<int>(num_ranks_));
+}
+
+void BufferRuntime::ReduceGrads(torch::Tensor src, torch::Tensor dst, torch::Tensor mapping, int64_t num_aiv)
+{
+    auto& instance = RequireShmem();
+    TORCH_CHECK(transport_ == "udma" && instance.SharedJetty() && !instance.Recovery(),
+                "lb_reduce_grads requires Global Clos V2 UDMA without fast recovery");
+    TORCH_CHECK(num_aiv >= 2 && num_aiv % 2 == 0 && num_aiv <= num_device_aiv_, "invalid LB AIV count");
+    const auto stream = c10_npu::getCurrentNPUStream();
+    auto check_matrix = [&](const torch::Tensor& t, at::ScalarType dtype, const char* name) {
+        TORCH_CHECK(t.device().type() == c10::DeviceType::PrivateUse1 && t.device().index() == stream.device_index(),
+                    name, " must reside on the current NPU");
+        TORCH_CHECK(t.dim() == 2 && t.is_contiguous() && t.scalar_type() == dtype, name,
+                    " must be a contiguous matrix of type ", dtype);
+    };
+    check_matrix(src, torch::kFloat32, "redundant_expert_grads");
+    check_matrix(dst, torch::kFloat32, "expert_grads");
+    check_matrix(mapping, torch::kInt32, "redundancy_mapping");
+    const int64_t experts = dst.size(0);
+    const int64_t hidden = dst.size(1);
+    const int64_t slots = src.size(0);
+    TORCH_CHECK(experts > 0 && experts <= INT32_MAX / num_ranks_ && slots <= INT32_MAX / num_ranks_,
+                "invalid expert or redundant slot count");
+    TORCH_CHECK(mapping.size(0) == num_ranks_ && mapping.size(1) == slots,
+                "redundancy_mapping must have shape [world_size, slots]");
+    TORCH_CHECK(src.size(1) == hidden && hidden > 0 && hidden % 8 == 0 &&
+                    reinterpret_cast<uintptr_t>(src.data_ptr()) % 32 == 0 &&
+                    reinterpret_cast<uintptr_t>(dst.data_ptr()) % 32 == 0,
+                "gradient rows must have matching positive widths and be 32-byte aligned");
+    at::assert_no_overlap(dst, src);
+    at::assert_no_overlap(dst, mapping);
+    if (slots == 0) return;
+
+    // Keep dispatch completion signals and the persistent notify plan intact.
+    const uint64_t base = num_ranks_ * udma::kSignalBytes + notify_workspace_bytes_;
+    TORCH_CHECK(uint64_t(num_bytes_) >= base + 32, "insufficient symmetric workspace for lb_reduce_grads");
+    const uint64_t capacity = (uint64_t(num_bytes_) - base) / 32 * (32 / sizeof(float));
+    auto* workspace = reinterpret_cast<float*>(static_cast<uint8_t*>(KernelWorkspace()) + base);
+    symmetric_workspace_active_ = true;
+    lb_reduce_grads_kernel_do(num_aiv, stream.stream(), src.data_ptr<float>(), dst.data_ptr<float>(),
+                              mapping.data_ptr<int32_t>(), workspace, capacity, hidden, experts, slots, rank_,
+                              num_ranks_, instance.FftsAddr(), instance.InstanceId());
 }
 
 void BufferRuntime::ElasticBarrier(int64_t num_aiv)

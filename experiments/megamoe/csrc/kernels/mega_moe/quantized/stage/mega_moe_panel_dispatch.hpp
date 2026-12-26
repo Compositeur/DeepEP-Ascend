@@ -1,5 +1,5 @@
-// Peer queue transport for Wave. C310 SIMT/MTE primitives adapted from
-// DeepEP's LL implementation (Copyright (c) 2026 DeepSeek, MIT, see ../LICENSE.DeepSeek).
+// Peer queue transport for Wave using C310 SIMT/MTE primitives.
+// Copyright (c) 2026 DeepSeek. MIT license, see ../LICENSE.DeepSeek.
 #pragma once
 
 #include "../common/mega_moe_panel_schedule.hpp"

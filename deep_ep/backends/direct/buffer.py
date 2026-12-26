@@ -85,9 +85,8 @@ class Buffer(BufferLifecycle):
     communication progress for resume. Tracking is off by default.
     """
 
-    # ``num_sms`` follows the DeepEP public name for compatibility. On Ascend
-    # it is the number of AIV task blocks used by a communication kernel. Zero
-    # asks the backend to select the platform default explicitly.
+    # On Ascend, ``num_sms`` counts AIV task blocks per communication kernel.
+    # Zero selects the platform default.
     num_sms: int = 32
 
     @property
@@ -382,7 +381,7 @@ class Buffer(BufferLifecycle):
 
     @property
     def runtime(self) -> Any:
-        """DeepEP-compatible alias for the native runtime object."""
+        """Alias for the native runtime object."""
 
         return self.native
 
@@ -488,12 +487,12 @@ class Buffer(BufferLifecycle):
 
     @staticmethod
     def set_num_sms(new_num_sms: int) -> None:
-        """Set communication AIV task-block count using DeepEP's API name.
+        """Set the number of communication AIV task blocks.
 
         ``new_num_sms`` does not change or reserve physical NPU cores. The value is
         copied to :attr:`Config.num_aiv`. Each AIV is one logical channel in
-        the Ascend intranode path. Even values retain DeepEP's configuration
-        contract, and zero resets selection to the platform default.
+        the Ascend intranode path. Use a positive even count or zero to
+        restore the platform default.
         """
 
         if not isinstance(new_num_sms, int) or isinstance(new_num_sms, bool):
@@ -1614,7 +1613,7 @@ def _resolve_workspace_bytes(num_nvl_bytes: int, num_bytes: Optional[int]) -> Tu
 
 
 def _resolve_group_or_comm(group: Any, comm: Optional[Any]) -> Tuple[int, int, Any]:
-    """Resolve rank information from a DeepEP-style process group or MPI comm."""
+    """Resolve rank information from a process group or MPI communicator."""
 
     if group is None and comm is None:
         raise ValueError("Either 'group' or 'comm' must be provided.")

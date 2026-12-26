@@ -36,23 +36,10 @@ __aicore__ inline void PublishClosSimtUbWqes(__ubuf__ uint8_t* wqes, uint32_t co
                                              __gm__ aclshmemi_udma_queue_state_t* state, uint64_t* detail,
                                              uint32_t mode, const uint32_t* db_ends, uint32_t db_count)
 {
-    // Capacity for the WHOLE batch was admitted before VF. Use the SHMEM copy
-    // and DB helpers, not flush_aggregate_wqes: that helper unconditionally
-    // counts a terminal data CQE, which this unsignaled path does not generate.
+    // Capacity for the entire unsignaled batch was admitted before VF.
     const uint32_t head = state->sq_head;
-    const uint32_t index = head % ctx->depth;
-    const uint32_t first = count < ctx->depth - index ? count : ctx->depth - index;
-    AscendC::LocalTensor<uint8_t> view;
-    view.address_.logicPos = static_cast<uint8_t>(AscendC::TPosition::VECOUT);
-    view.address_.bufferAddr = reinterpret_cast<uint64_t>(wqes);
     const uint64_t copy_start = DetailClock<Profile>(mode);
-    aclshmemi_udma_copy_wqe_from_ub(reinterpret_cast<__gm__ uint8_t*>(ctx->buf_addr + uint64_t(index) * ctx->wqe_size),
-                                    view, first * ctx->wqe_size, EVENT_ID0);
-    if (first != count) {
-        view.address_.bufferAddr = reinterpret_cast<uint64_t>(wqes + first * ctx->wqe_size);
-        aclshmemi_udma_copy_wqe_from_ub(reinterpret_cast<__gm__ uint8_t*>(ctx->buf_addr), view,
-                                        (count - first) * ctx->wqe_size, EVENT_ID0);
-    }
+    const bool wrapped = CopyDispatchWqes(wqes, count, ctx, head);
     // Both ring spans are complete before the original visit-sized DBs.
     // SHMEM MTE3_S also makes the UB safe to reuse. This is not payload quiet.
     const uint64_t db_start = DetailClock<Profile>(mode);
@@ -60,7 +47,7 @@ __aicore__ inline void PublishClosSimtUbWqes(__ubuf__ uint8_t* wqes, uint32_t co
     for (uint32_t i = 0U; i < db_count; ++i) aclshmemi_udma_post_send_update_info(head + db_ends[i], ctx, state);
     DetailAdd<Profile>(detail, 10U, DetailClock<Profile>(mode) - db_start);
     DetailAdd<Profile>(detail, 1U, db_count);
-    DetailAdd<Profile>(detail, 3U, first != count ? 1U : 0U);
+    DetailAdd<Profile>(detail, 3U, wrapped ? 1U : 0U);
 }
 
 // Eight peer sets, each with separate QP0 and QP1 AIVs. Both QPs retain

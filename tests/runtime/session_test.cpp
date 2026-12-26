@@ -42,6 +42,31 @@ size_t page_granularity = 1ULL << 30;
 std::string fault;
 std::vector<std::string> physical_calls;
 bool huge_registered = false;
+
+void capture_qp_plan(const aclshmemx_init_attr_t& attr)
+{
+    const auto& runtime = attr.runtime_config;
+    qp_count = runtime.udma_qp_num;
+    shared_jetty = runtime.udma_shared_jetty;
+    peer_masks.clear();
+    const auto* config = runtime.udma_qp_config;
+    if (!(attr.option_attr.data_op_engine_type & ACLSHMEM_DATA_OP_UDMA)) {
+        assert(qp_count == 0 && config == nullptr && shared_jetty == ACLSHMEM_CONFIG_DEFAULT);
+        return;
+    }
+    ++mask_calls;
+    assert(qp_count == 1 || qp_count == 32);
+    if (!config) return;
+    assert(config->peer_count == static_cast<uint32_t>(attr.n_pes) && config->words_per_peer == 1);
+    assert(config->qp_bitmap != nullptr);
+    peer_masks.assign(config->qp_bitmap, config->qp_bitmap + config->peer_count);
+    for (int peer = 0; peer < attr.n_pes; ++peer) {
+        const uint64_t mask = peer_masks[peer];
+        assert(peer == attr.my_pe ? mask == 0 : (mask & 1U) != 0);
+        assert((mask >> qp_count) == 0);
+    }
+}
+
 template <class Action>
 void fails(Action action)
 {
@@ -136,6 +161,7 @@ int aclrtFreePhysical(aclrtDrvMemHandle handle)
 int aclshmemx_init_attr_with_buffers(int mode, aclshmemx_init_attr_t* attr, const aclshmemx_buffer_desc_t* descriptors,
                                      size_t count)
 {
+    capture_qp_plan(*attr);
     assert(attr->runtime_config.udma_shared_jetty == ACLSHMEM_CONFIG_ENABLED);
     assert(mode == ACLSHMEMX_INIT_WITH_DEFAULT || mode == ACLSHMEMX_INIT_WITH_MPI);
     aclshmemx_instance_ctx_set(attr->instance_id);
@@ -166,10 +192,9 @@ int aclshmemx_init_status()
 int aclshmemx_init_attr(int, aclshmemx_init_attr_t* attr)
 {
     aclshmemx_instance_ctx_set(attr->instance_id);
-    shared_jetty = attr->runtime_config.udma_shared_jetty;
-    if (!qp_count) {
-        assert(shared_jetty == ACLSHMEM_CONFIG_DEFAULT && mask_calls == 0);
-    } else {
+    capture_qp_plan(*attr);
+    if (fault == "masks") return -1;
+    if (qp_count) {
         g_state.mype = attr->my_pe;
         g_state.npes = attr->n_pes;
         for (int peer = 0; peer < attr->n_pes; ++peer)
@@ -195,21 +220,6 @@ extern "C" int aclshmemx_get_qp_net_layer(data_op_engine_type_t engine, int peer
     if (fault == "unset") return 0;
     *layer = fault == "mesh" ? ACLSHMEM_NET_LAYER_0 : ACLSHMEM_NET_LAYER_1;
     return 0;
-}
-int aclshmemx_set_qp_num(data_op_engine_type_t engine, uint32_t count)
-{
-    assert(engine == ACLSHMEM_DATA_OP_UDMA && (count == 1 || count == 32) && initialized == 0);
-    qp_count = count;
-    return 0;
-}
-int aclshmemx_set_udma_peer_qp_masks(const uint64_t* masks, uint32_t count)
-{
-    assert(initialized == 0 && qp_count > 0);
-    assert((masks == nullptr) == (count == 0));
-    ++mask_calls;
-    peer_masks.clear();
-    if (masks) peer_masks.assign(masks, masks + count);
-    return fault == "masks" ? -1 : 0;
 }
 int aclshmem_finalize()
 {
@@ -611,7 +621,7 @@ int main(int argc, char** argv)
                     auto b = make();
                     assert(a.combine_only() == combine && b.combine_only() == combine);
                     assert(a.sparse_qp_enabled() == !dense && b.sparse_qp_enabled() == !dense);
-                    assert(qp_count == 32 && shared_jetty == ACLSHMEM_CONFIG_ENABLED && mask_calls == previous + 1);
+                    assert(qp_count == 32 && shared_jetty == ACLSHMEM_CONFIG_ENABLED && mask_calls == previous + 2);
                     assert(peer_masks.size() == (dense ? 0U : static_cast<uint32_t>(world)));
                     assert(dense || peer_masks.front() == 0);
                     for (uint32_t peer = 1; peer < peer_masks.size(); ++peer)

@@ -17,16 +17,18 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from build_support import shmem_sdk_inputs, validate_shmem_headers, validate_shmem_sdk
 
 
-def record(sdk, revision, *, build_info=None):
+def record(sdk, revision, *, build_info=None, metadata_mode="fixed"):
     sdk = Path(sdk).resolve()
     lock = json.loads((Path(__file__).resolve().parents[1] / "dependencies.lock.json").read_text())
     expected = lock["shmem"]
     if revision != expected["revision"]:
         raise ValueError("SHMEM SDK source revision must match dependencies.lock.json")
-    metadata_mode = validate_shmem_headers(sdk, expected)
-    if build_info is not None and build_info.get("metadata_mode", metadata_mode) != metadata_mode:
-        raise ValueError("Installed SHMEM metadata mode differs from requested build")
-    files = shmem_sdk_inputs(sdk)
+    validate_shmem_headers(sdk, expected)
+    if metadata_mode not in ("fixed", "dynamic") or (
+        build_info is not None and build_info.get("metadata_mode", metadata_mode) != metadata_mode
+    ):
+        raise ValueError("Invalid SHMEM metadata mode")
+    files = shmem_sdk_inputs(sdk, metadata_mode)
     hashes = {}
     for path in files:
         if not path.resolve().is_relative_to(sdk) or not path.is_file():
@@ -56,5 +58,11 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--revision", help="SDK provider's source revision attestation")
     mode.add_argument("--check", action="store_true", help="verify an existing SDK identity without modifying it")
+    parser.add_argument("--enable-device-symbol", action="store_true", help="Record dynamic SHMEM metadata")
     args = parser.parse_args()
-    print(check(args.sdk) if args.check else record(args.sdk, args.revision))
+    if args.check:
+        if args.enable_device_symbol:
+            parser.error("--enable-device-symbol requires --revision")
+        print(check(args.sdk))
+    else:
+        print(record(args.sdk, args.revision, metadata_mode="dynamic" if args.enable_device_symbol else "fixed"))

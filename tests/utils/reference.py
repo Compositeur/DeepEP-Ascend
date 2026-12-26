@@ -3,9 +3,8 @@
 
 """All-rank CPU oracle; no Torch, collectives, backend handles or device metadata.
 
-Semantics follow the pinned DeepSeek reference (see third-party/README.md).
-This is a small mathematical model, not a device backend or a reduction-order
-simulator. Alignment is one; accumulation uses Python arithmetic.
+The model uses unit alignment and Python arithmetic for accumulation.
+It does not simulate device-specific reduction order.
 """
 
 from dataclasses import dataclass

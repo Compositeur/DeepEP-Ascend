@@ -1,12 +1,12 @@
 # Copyright (c) 2026, Lu Lu
 # Modified by Joyce_An 2026
 
-"""Precision policies, upstream dtype emulation and dual-reference comparison.
+"""Precision policies, dtype emulation and dual-reference comparison.
 
 The acceptance ratios follow ``昇腾算子精度标准2.1``.  CPU float arithmetic is
-the high-precision golden.  The second reference emulates the dtype path used
-by the pinned DeepSeek DeepEP tests: BF16 activations, or per-token/per-128
-E4M3FN values and FP32 scales converted back to BF16 before combine.
+the high-precision golden. The second reference uses BF16 activations or
+E4M3FN values with one FP32 scale per group of 128 columns in each token.
+It converts the latter back to BF16 before combine.
 """
 
 from bisect import bisect_left
@@ -113,7 +113,7 @@ def quantize_e4m3fn(value):
 
 
 def encode_upstream_fp8_row(row):
-    """Return the pinned upstream E4M3FN payload values and FP32 scales."""
+    """Return E4M3FN payload values and FP32 scales."""
     # The pinned test creates x as BF16 before applying per-token FP8 cast.
     row = tuple(quantize_bfloat16(value) for value in row)
     encoded, scales = [], []
@@ -184,7 +184,7 @@ def error_metrics(actual, golden, *, dtype):
 
 
 def compare_dual(actual, benchmark, golden, *, dtype, level="L2"):
-    """Compare NPU output to CPU golden relative to the upstream benchmark."""
+    """Compare NPU and benchmark errors against the CPU golden."""
     if dtype not in DTYPE_POLICY or level not in LEVEL_LIMITS:
         raise ValueError("unknown dtype or precision level")
     got = error_metrics(actual, golden, dtype=dtype)

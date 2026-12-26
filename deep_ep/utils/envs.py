@@ -1,7 +1,7 @@
 # Copyright (c) 2026, Lu Lu
 # Modified by Jimsu7 2026
 
-"""DeepEP-compatible distributed environment helpers for Ascend NPU."""
+"""Distributed environment helpers for Ascend NPUs."""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ _global_seed: Optional[int] = None
 
 
 def init_seed(global_seed: int) -> None:
-    """Initialize Python and PyTorch seeds using DeepEP's rank-local rule."""
+    """Seed Python and PyTorch with the global seed plus the rank."""
 
     global _local_seed, _global_seed
     _local_seed = global_seed + dist.get_rank()
@@ -40,7 +40,7 @@ def get_global_seed() -> Optional[int]:
 
 
 def dist_print(value: str = "", once_in_node: bool = False) -> None:
-    """Print collectively using the same behavior as DeepEP's helper."""
+    """Print on each rank or once per node, then synchronize all ranks."""
 
     if _local_rank is None:
         raise RuntimeError("init_dist must be called before dist_print")
@@ -50,9 +50,9 @@ def dist_print(value: str = "", once_in_node: bool = False) -> None:
 
 
 def init_dist(local_rank: int, num_local_ranks: int, seed: int = 0) -> Tuple[int, int, dist.ProcessGroup]:
-    """Initialize DeepEP's spawned-process topology with the HCCL backend.
+    """Initialize the spawned processes as an HCCL group.
 
-    As in upstream DeepEP, ``WORLD_SIZE`` and ``RANK`` describe node count and
+    ``WORLD_SIZE`` and ``RANK`` describe node count and
     node rank when the caller spawns ``num_local_ranks`` processes per node.
     The returned process group contains every resulting global rank.
     """

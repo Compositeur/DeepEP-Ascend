@@ -76,8 +76,8 @@ struct DispatchBackend {
         const auto archive = config.get_python_path(".libs/libshmem_device.a");
         DJ_HOST_ASSERT(std::filesystem::is_regular_file(archive), "Missing SHMEM device archive: {}", archive.string());
         std::erase(compile_args, "--cce-aicore-only");
-        compile_args.insert(compile_args.end(),
-                            {"-xasc", "-std=c++17", "-dc", "-fPIC", "-DDEEPEP_JIT_SHARED_MODULE=1"});
+        compile_args.insert(compile_args.end(), {"-xasc", "-std=c++17", "-dc", "-fPIC", "-DACLSHMEM_DEVICE_META_ROOT",
+                                                 "-DDEEPEP_JIT_SHARED_MODULE=1"});
         if (options.dump_asm.value_or(false)) compile_args.emplace_back("-save-temps=obj");
         constexpr auto object = "kernel.mixed.o";
         compile_args.insert(compile_args.end(), {"-c", "kernel.asc", "-o", object});

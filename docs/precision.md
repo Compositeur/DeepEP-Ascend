@@ -49,7 +49,7 @@ Q 中统计 `abs(a_i-g_i)>err` 的元素数 ErrorCount。`ErrorCount(a)/max(Erro
 
 [tests/utils/matrix.py](../tests/utils/matrix.py) 与路由参考包含小规模 EP、不同 hidden、零/不等长 token、重复与无效路由、均匀/正态分布、小值和离群值。它们用于检查参考函数和比较器，不是当前产品的支持矩阵；其中 EP1、H256 或 alignment128 等 case 不能直接用于当前 HT payload。
 
-参考语义固定到 DeepSeek DeepEP `a56d6156febcd9976e55adc85b5155bfac9f28f8`，来源见[第三方说明](../third-party/README.md)。BF16/FP8 模拟明确标出 dtype 舍入和 FP8 每 128 列缩放；实际 LL 的 INT32 打包 scales 另由 LL ST 检查，不与该模拟格式混用。
+[CPU 参考实现](../tests/utils/reference.py)计算路由、分发和归并结果。BF16/FP8 模拟显式处理 dtype 舍入和 FP8 每 128 列缩放。LL 系统测试单独检查设备使用的 INT32 打包 scales。
 
 参考闭环使用 `f_e(x)=(e+1)/8*x+(e-3)/64`。专家乘加、gate 和跨 rank 累加按各适配器约定的 BF16/FP32 路径执行，FP64 Golden 直接从原始输入生成。故障注入检查漏贡献、重复乘权、错误顺序、shape 和非有限值等问题。
 

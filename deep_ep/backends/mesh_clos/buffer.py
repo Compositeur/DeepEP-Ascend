@@ -1,7 +1,7 @@
 # Copyright (c) 2026, Lu Lu
 # Modified by Joyce_An 2026
 
-# API signatures adapted from DeepSeek DeepEP; see third-party/deepseek-deepep.LICENSE.
+# See third-party/README.md for the API signatures' MIT license and provenance.
 """V1 API with native resource primitives; EP algorithms remain unavailable."""
 
 from __future__ import annotations
@@ -211,7 +211,7 @@ class Buffer:
         _unavailable("Buffer.get_next_low_latency_combine_buffer")
 
 
-# Preserve the Mesh+Clos implementation and defaults; only publish upstream names.
+# Expose public keywords without changing the Mesh+Clos defaults.
 Buffer.__init__ = public_keywords(
     Buffer.__init__,
     {

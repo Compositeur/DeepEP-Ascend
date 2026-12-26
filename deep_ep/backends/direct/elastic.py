@@ -44,7 +44,7 @@ _MAX_TOPK = 128
 
 
 class EPHandle:
-    """Routing metadata returned by DeepEP-compatible dispatch APIs."""
+    """Routing metadata returned by dispatch."""
 
     def __init__(
         self,
@@ -85,8 +85,7 @@ class EPHandle:
         self.token_metadata_at_forward = token_metadata_at_forward
         self.channel_linked_list = channel_linked_list
 
-        # Kept for source compatibility. The current Ascend path does not
-        # install DeepEP's optional deterministic-sort hook.
+        # Reserved for compatibility. This path has no deterministic sort hook.
         self.cached_recv_src_metadata_before_sort = None
         self._kind = "elastic"
         self._buffer_token: Optional[object] = None
@@ -308,8 +307,7 @@ class ElasticBuffer(BufferLifecycle):
         self.hidden = hidden
         self.num_topk = num_topk
         self.use_fp8_dispatch = use_fp8_dispatch
-        # Keep DeepEP's public configuration value for API compatibility. The
-        # current Ascend kernel path does not branch on this option.
+        # Expose the setting for compatibility. It does not affect kernel selection.
         self.deterministic = deterministic
         self.allow_hybrid_mode = allow_hybrid_mode
         self.allow_multiple_reduction = allow_multiple_reduction
@@ -619,6 +617,46 @@ class ElasticBuffer(BufferLifecycle):
     def get_logical_domain_size(self) -> Tuple[int, int]:
         self._ensure_alive(allow_aborted=True)
         return 1, self.num_ranks
+
+    def lb_get_theoretical_num_sms(self) -> int:
+        """LB uses one AI core (two AIVs) by default on Ascend 950."""
+        return 1
+
+    def lb_reduce_grads(
+        self,
+        redundant_expert_grads: Any,
+        expert_grads: Any,
+        redundancy_mapping: Any,
+        num_sms: int = 0,
+        previous_event: Optional[EventHandle] = None,
+    ) -> EventOverlap:
+        """Accumulate redundant FP32 gradients in place on Global Clos UDMA.
+
+        All ranks use identical shapes, num_sms and int32 [world, slots] mapping.
+        Entry [b, s] routes row s of rank b's [slots, hidden] tensor to the global expert
+        it names in the distributed [local_experts, hidden] output. -1 skips a
+        slot. Each gradient row must be 32-byte aligned. Only redundant rows
+        are staged in the symmetric workspace. Remote reads accumulate
+        directly into the local expert gradients.
+
+        num_sms counts AI cores. Zero selects the LB default. Wait on the
+        returned event before reading the result or modifying any inputs.
+        """
+        self._ensure_alive()
+        if self.transport != "udma" or self.enable_fast_recovery:
+            raise NotImplementedError("lb_reduce_grads requires Global Clos UDMA without fast recovery")
+        _validate_nonnegative_int("num_sms", num_sms)
+        cores = 2 * (num_sms or self.lb_get_theoretical_num_sms())
+        if cores > self.num_device_aiv:
+            raise ValueError(f"num_sms exceeds {self.num_device_aiv // 2} AI cores")
+        if previous_event is not None and not isinstance(previous_event, EventHandle):
+            raise TypeError("previous_event must be an EventHandle or None")
+
+        tensors = (redundant_expert_grads, expert_grads, redundancy_mapping)
+        dependency = previous_event if previous_event is not None else EventHandle()
+        with _use_stream_after_event(self._communication_stream, dependency):
+            self._native.lb_reduce_grads(*tensors, cores)
+            return self._finish_comm_event(True, tensors)
 
     def get_theoretical_num_sms(
         self,

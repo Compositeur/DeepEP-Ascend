@@ -205,9 +205,6 @@ Session::Session(int rank, int size, uint64_t bytes, const std::string& endpoint
     attr.option_attr.shm_init_timeout = timeout;
     attr.option_attr.shm_create_timeout = timeout;
     attr.option_attr.control_operation_timeout = timeout;
-    if (udma) {
-        attr.runtime_config.udma_shared_jetty = shared_jetty_ ? ACLSHMEM_CONFIG_ENABLED : ACLSHMEM_CONFIG_DISABLED;
-    }
     int32_t device = -1;
     check(aclrtGetDevice(&device), "aclrtGetDevice");
     std::ostringstream config;
@@ -215,25 +212,28 @@ Session::Session(int rank, int size, uint64_t bytes, const std::string& endpoint
            << ':' << megamoe << ':' << mpi << ':' << megamoe_train << ':' << options.dedicated_peer_qp;
     if (!shared_jetty_)
         for (uint32_t host : host_ids) config << ':' << host;
-    const bool first = !deepep_has_instances();
     instance_id_ = deepep_reserve_instance(config.str().c_str());
     attr.instance_id = instance_id_;
     bool runtime_started = false;
     try {
         sparse_qp_enabled_ = udma && !options.dedicated_peer_qp && dense != "1";
-        if (udma && first) {
+        // The SDK borrows both the config and bitmap until either init call returns.
+        aclshmem_udma_qp_config_t qp_config{};
+        std::vector<uint64_t> masks;
+        if (udma) {
+            attr.runtime_config.udma_shared_jetty = shared_jetty_ ? ACLSHMEM_CONFIG_ENABLED : ACLSHMEM_CONFIG_DISABLED;
             // MegaMoE dedicated mode uses one independent QP per remote peer.
-            const uint32_t qp_count = options.dedicated_peer_qp ? 1U : ascend_deepep::udma_layout::kQpCount;
-            check(aclshmemx_set_qp_num(ACLSHMEM_DATA_OP_UDMA, qp_count), "aclshmemx_set_qp_num");
-            std::vector<uint64_t> masks;
+            attr.runtime_config.udma_qp_num = options.dedicated_peer_qp ? 1U : ascend_deepep::udma_layout::kQpCount;
             if (sparse_qp_enabled_) {
                 masks.resize(size);
                 for (int peer = 0; peer < size; ++peer)
                     masks[peer] = combine_only ? first_hit_schedule::CombineQpMask(rank, peer, size)
                                                : udma_admission::PeerMask(rank, peer, size);
+                qp_config.peer_count = static_cast<uint32_t>(size);
+                qp_config.words_per_peer = 1;
+                qp_config.qp_bitmap = masks.data();
+                attr.runtime_config.udma_qp_config = &qp_config;
             }
-            check(aclshmemx_set_udma_peer_qp_masks(masks.empty() ? nullptr : masks.data(), masks.size()),
-                  "aclshmemx_set_udma_peer_qp_masks");
         }
         auto mode = mpi ? ACLSHMEMX_INIT_WITH_MPI : ACLSHMEMX_INIT_WITH_DEFAULT;
         if (!uid_bytes.empty()) {

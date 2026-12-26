@@ -16,18 +16,8 @@ inline constexpr aclshmemx_udma_op_config_t kFmReadySoNoCqeConfig{0U, 0U, 0U, AC
 __aicore__ inline void PublishFmSimtWqes(__ubuf__ uint8_t* wqes, uint32_t count, __gm__ aclshmemi_udma_wq_ctx_t* ctx,
                                          __gm__ aclshmemi_udma_queue_state_t* state)
 {
-    const uint32_t head = state->sq_head, index = head % ctx->depth;
-    const uint32_t first = count < ctx->depth - index ? count : ctx->depth - index;
-    AscendC::LocalTensor<uint8_t> view;
-    view.address_.logicPos = static_cast<uint8_t>(AscendC::TPosition::VECOUT);
-    view.address_.bufferAddr = reinterpret_cast<uint64_t>(wqes);
-    aclshmemi_udma_copy_wqe_from_ub(reinterpret_cast<__gm__ uint8_t*>(ctx->buf_addr + uint64_t(index) * ctx->wqe_size),
-                                    view, first * ctx->wqe_size, EVENT_ID0);
-    if (first != count) {
-        view.address_.bufferAddr = reinterpret_cast<uint64_t>(wqes + first * ctx->wqe_size);
-        aclshmemi_udma_copy_wqe_from_ub(reinterpret_cast<__gm__ uint8_t*>(ctx->buf_addr), view,
-                                        (count - first) * ctx->wqe_size, EVENT_ID0);
-    }
+    const uint32_t head = state->sq_head;
+    CopyDispatchWqes(wqes, count, ctx, head);
     aclshmemi_udma_post_send_update_info(head + count, ctx, state);
 }
 
@@ -39,18 +29,8 @@ __aicore__ inline void PublishFmPreparedRows(__ubuf__ uint8_t* wqes, uint32_t co
                                              __gm__ aclshmemi_udma_wq_ctx_t* ctx,
                                              __gm__ aclshmemi_udma_queue_state_t* state)
 {
-    const uint32_t head = state->sq_head, index = head % ctx->depth;
-    const uint32_t first = count < ctx->depth - index ? count : ctx->depth - index;
-    AscendC::LocalTensor<uint8_t> view;
-    view.address_.logicPos = static_cast<uint8_t>(AscendC::TPosition::VECOUT);
-    view.address_.bufferAddr = reinterpret_cast<uint64_t>(wqes);
-    aclshmemi_udma_copy_wqe_from_ub(reinterpret_cast<__gm__ uint8_t*>(ctx->buf_addr + uint64_t(index) * ctx->wqe_size),
-                                    view, first * ctx->wqe_size, EVENT_ID0);
-    if (first != count) {
-        view.address_.bufferAddr = reinterpret_cast<uint64_t>(wqes + first * ctx->wqe_size);
-        aclshmemi_udma_copy_wqe_from_ub(reinterpret_cast<__gm__ uint8_t*>(ctx->buf_addr), view,
-                                        (count - first) * ctx->wqe_size, EVENT_ID0);
-    }
+    const uint32_t head = state->sq_head;
+    CopyDispatchWqes(wqes, count, ctx, head);
     const uint32_t full = count / 4U;
     for (uint32_t batch = 0U; batch < full; ++batch)
         aclshmemi_udma_post_send_update_info(head + (batch + 1U) * 4U, ctx, state);
@@ -102,11 +82,12 @@ __aicore__ inline void PublishFmSourceReady(DeepepSecondaryState& s, uint32_t pe
     auto* flag = GetPeerCompletionFlag(s.rank, GetGroupRankIndex(peer, s.world), 0U, s.sync);
     auto* value = GetPeerCompletionFlag(s.rank, GetGroupRankIndex(peer, s.world), kPeerCompletionValueSlot, s.sync);
     auto* memory = aclshmemi_udma_get_mem_info(info, slot, 0U);
-    auto* target = static_cast<__gm__ uint8_t*>(aclshmem_ptr(flag, peer));
+    const aclshmemi_udma_addr_ctx_t address{reinterpret_cast<uint64_t>(aclshmemi_get_state()->heap_base), memory->addr};
     // Immediate SDK put requires CQE=1, so build the unsignaled SO explicitly.
     aclshmemi_udma_fill_sqe_base_ctx<uint64_t, aclshmemi_udma_opcode_t::UDMA_OP_WRITE, __ubuf__ aclshmemi_sqe_ctx_t*,
                                      kFmReadySoNoCqeConfig>(reinterpret_cast<__ubuf__ aclshmemi_sqe_ctx_t*>(wqe),
-                                                            target, memory, state->sq_head);
+                                                            reinterpret_cast<__gm__ uint8_t*>(flag), memory,
+                                                            state->sq_head, address);
     aclshmemi_fill_sge_header_ctx(reinterpret_cast<__ubuf__ aclshmemi_sge_ctx_t*>(wqe + sizeof(aclshmemi_sqe_ctx_t)),
                                   sizeof(uint64_t), reinterpret_cast<uint64_t>(value));
     PublishFmSimtWqes(wqe, 1U, ctx, state);

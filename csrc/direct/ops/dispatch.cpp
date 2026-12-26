@@ -248,8 +248,8 @@ std::tuple<torch::Tensor, c10::optional<torch::Tensor>, torch::Tensor, torch::Te
                 "world_size must fit uint32 for dispatch layout tiling");
 
     TORCH_CHECK(num_device_aiv >= 2, "dispatch layout requires at least 2 device AIV cores");
-    // Match DeepEP V1's layout launch scale, then cap it because this kernel
-    // uses full-core SyncAll and cannot be scheduled in multiple waves.
+    // Cap V1 layout parallelism at one wave because SyncAll requires
+    // every participating core to be resident at the same time.
     const int64_t layout_parallelism =
         (num_experts + kDeepEpLayoutExpertsPerWorker - 1) / kDeepEpLayoutExpertsPerWorker +
         (world_size + kDeepEpLayoutRanksPerWorker - 1) / kDeepEpLayoutRanksPerWorker;

@@ -209,4 +209,7 @@ static auto buffer_runtime_registry =
               torch::arg("recv_to_expanded_idx"), torch::arg("num_aiv"),
               torch::arg("allocation_stream_id") = c10::IValue(), torch::arg("single_source_slots") = c10::IValue(),
               torch::arg("rank_prefix_matrix") = c10::IValue()})
+        .def("lb_reduce_grads", &BufferRuntime::ReduceGrads, "",
+             {torch::arg("redundant_expert_grads"), torch::arg("expert_grads"), torch::arg("redundancy_mapping"),
+              torch::arg("num_aiv")})
         .def("elastic_barrier", &BufferRuntime::ElasticBarrier);

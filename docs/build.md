@@ -55,8 +55,8 @@ PY
 
 ## 可选动态 SHMEM metadata
 
-固定地址和动态地址模式共用 `dependencies.lock.json` 中锁定的 SHMEM dev 提交，均支持按实例单边释放。
-默认使用固定地址。构建动态地址 SDK 时执行以下命令。
+固定地址和动态地址模式共用 `dependencies.lock.json` 中锁定的 SHMEM 提交，均支持按实例单边释放。
+默认使用固定地址。要用动态地址构建算子，请在准备 SDK 时登记该模式。
 
 ```bash
 git submodule update --init --recursive
@@ -65,14 +65,14 @@ python scripts/build_shmem.py --enable-device-symbol
 
 已有 SDK 要切换模式时，停止使用该 SDK 的进程后加 `--rebuild`，然后重新构建并安装
 DeepEP wheel。切回固定模式时执行 `python scripts/build_shmem.py --rebuild`。模式参与 SDK 身份和构建缓存，
-不能只替换 `libshmem.so`。使用外部动态 SDK 时，先用 `scripts/record_shmem_sdk.py`
+不能只替换 `libshmem.so`。使用外部 SDK 的动态模式时，先用 `scripts/record_shmem_sdk.py --enable-device-symbol`
 登记与锁定提交一致的安装包；动态模式要求同包的 `libshmem_device.a` 和设备头文件。
 
-DeepEP 根据安装头文件自动选择编译方式，不需要额外定义 `ACLSHMEM_DYNAMIC_META`。
+两种模式共用同一套 SDK 头文件。DeepEP 从 `deepep-sdk.json` 读取 `metadata_mode`。动态模式下，AOT 和 JIT 均定义 `ACLSHMEM_DEVICE_META_ROOT`，使用 `-dc` 编译并链接设备静态库。
 动态模式会在首次原生后端使用时、创建 Buffer 前加载两个主要 kernel 库，并保持模块驻留；
 普通 `import deep_ep` 仍不加载驱动或设备库。应用中的其他 SHMEM 算子也必须在第一次
 SHMEM 初始化前加载，且使用同模式的 SDK 编译。运行时须提供 `aclrtGetSymbolAddress`，
-同时满足本仓 CANN/芯片要求。此次接入范围不包含可选 MegaMoE。
+同时满足本仓 CANN/芯片要求。可选的 MegaMoE 和 EpGmmFused 设备算子使用固定地址，构建这些组件时请使用固定模式。
 
 ### Host 地址占用回归
 
@@ -132,7 +132,7 @@ python tests/clos/source/test_metadata_address.py --metadata-mode dynamic \
 - 同一构建 Python 环境安装匹配的 Torch/torch_npu；Clos Host 扩展需要其头文件和库，构建指纹记录框架版本及 C++ ABI。
 - 由本仓子模块构建或使用外部固定提交的 SHMEM SDK（见 `dependencies.lock.json`），安装根包含 `include/`、
   `lib/libshmem.so` 以及 `src/device`、`src/device_simt` 等 Device 头文件。
-- 普通（HT）dispatch/combine 依赖 SHMEM 的 shared-jetty 支持，包括 Host 配置接口和 Device 共享队列状态；使用锁文件固定的 `cann/shmem` dev 提交，不直接跟随分支最新版本。
+- 普通（HT）dispatch/combine 依赖 SHMEM 的 shared-jetty 支持，包括 Host 配置接口和 Device 共享队列状态；使用锁文件固定的 `cann/shmem` 提交。Global Clos 的梯度归约依赖该版本的 `aclshmemx_udma_get_reduce_nbi`。
 - 构建时 CANN 安装中须包含 `tools/bisheng_compiler/bin/bisheng`。使用 Dispatch JIT 时运行节点也需要 Bisheng 和 ld.lld。
 - CPU 测试使用 `requirements-dev.txt` 和 PyTorch，安装命令见[测试说明](../tests/README.md#cpu-回归)。wheel 构建依赖固定在 `pyproject.toml`。
 - wheel 构建不自动下载/编译外部 SDK。构建时将所选 SHMEM SDK 的运行库打入 wheel；驱动和 CANN 仍由部署环境提供。
@@ -182,7 +182,7 @@ python scripts/record_shmem_sdk.py --sdk "$SHMEM_ROOT" \
 下方自动化验证入口会将原 checkout 的默认依赖路径固定为绝对路径，确保 sdist 重建使用相同 SDK。
 
 版本声明由 SDK 提供方负责，脚本校验固定公共头文件、记录头文件及库的校验和；不把“头文件一致”等同于“二进制来源可信”。
-基础包、MegaMoE（含 URMA）和 EpGmmFused 共用锁文件中的 SHMEM dev 提交。
+基础包、MegaMoE（含 URMA）和 EpGmmFused 共用锁文件中的 SHMEM 提交。
 使用外部 SDK 时必须先登记。缺少 `deepep-sdk.json`、提交不匹配或校验和不一致时，构建会停止。
 
 `setup.py` 元数据查询不需要 SDK/框架。实际构建只经 `build_support.py` 调用根 CMake。
