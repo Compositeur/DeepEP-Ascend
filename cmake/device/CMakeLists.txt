@@ -57,6 +57,7 @@ set_target_properties(deepep_kernels PROPERTIES BUILD_WITH_INSTALL_RPATH TRUE
 # Layout, Notify and Combine are always compiled into the device libraries.
 set(_direct "${DEEPEP_SOURCE_DIR}/csrc/direct")
 add_library(deepep_clos_kernels SHARED
+    "${_direct}/kernels/lb/reduce_grads.cpp"
     "${_direct}/kernels/kernel_trace.cpp"
     "${_direct}/kernels/abi.cpp"
     "${_direct}/kernels/dispatch/dispatch_layout.cpp" "${_direct}/kernels/notify/notify_dispatch.cpp"
@@ -91,8 +92,20 @@ set_target_properties(deepep_clos_kernels PROPERTIES BUILD_WITH_INSTALL_RPATH TR
 # local permute/unpermute helpers share the SHMEM/SIMT setup from notify.
 set_source_files_properties(
     "${_direct}/kernels/abi.cpp"
+    "${_direct}/kernels/lb/reduce_grads.cpp"
     "${_direct}/kernels/combine/combine.cpp" "${_direct}/kernels/combine/combine_udma.cpp"
     PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
+
+# Detect the installed device API, independently of the SHMEM host ABI.
+set(_udma_header "${SHMEM_ROOT}/include/device/gm2gm/engine/shmem_device_udma.h")
+if(EXISTS "${_udma_header}")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_udma_header}")
+    file(STRINGS "${_udma_header}" _reduce_decl REGEX "void[ \t]+aclshmemx_udma_put_reduce_nbi[ \t]*[(]")
+    if(_reduce_decl)
+        set_source_files_properties("${_direct}/kernels/lb/reduce_grads.cpp"
+            PROPERTIES COMPILE_DEFINITIONS DEEPEP_HAS_UDMA_PUT_REDUCE=1)
+    endif()
+endif()
 
 # PR #1016's installed header selects the metadata ABI. Each final device
 # library must own its module symbol and register it before SHMEM init.

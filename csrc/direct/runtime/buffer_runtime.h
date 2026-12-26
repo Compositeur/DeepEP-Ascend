@@ -174,6 +174,8 @@ public:
         c10::optional<torch::Tensor> single_source_slots = c10::nullopt,
         c10::optional<torch::Tensor> rank_prefix_matrix = c10::nullopt);
 
+    void ReduceGrads(torch::Tensor src, torch::Tensor dst, torch::Tensor mapping, int64_t num_aiv);
+
     void ElasticBarrier(int64_t num_aiv);
 
 private:

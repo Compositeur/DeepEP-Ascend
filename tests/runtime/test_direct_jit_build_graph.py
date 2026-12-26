@@ -26,6 +26,7 @@ EXPECTED_AOT = {
     "csrc/kernels/combine/reuse.cpp",
     "csrc/kernels/combine/combine_ep8.cpp",
     "csrc/kernels/combine/low_latency.cpp",
+    "csrc/direct/kernels/lb/reduce_grads.cpp",
     "csrc/direct/kernels/abi.cpp",
     "csrc/direct/kernels/kernel_trace.cpp",
     "csrc/direct/kernels/dispatch/dispatch_layout.cpp",
@@ -78,6 +79,10 @@ def configured(tmp_path_factory, request, jit_mode):
     header = shmem / "include/host_device/shmem_common_macros.h"
     header.parent.mkdir()
     header.write_text(f"#ifndef ACLSHMEM_DYNAMIC_META\n#define ACLSHMEM_DYNAMIC_META {int(dynamic)}\n#endif\n")
+    if dynamic:
+        udma = shmem / "include/device/gm2gm/engine/shmem_device_udma.h"
+        udma.parent.mkdir(parents=True)
+        udma.write_text("ACLSHMEM_DEVICE void aclshmemx_udma_put_reduce_nbi(\n")
     archive = shmem / "lib/libshmem_device.a"
     if dynamic:
         archive.write_bytes(b"!<arch>\n")  # Valid empty Unix archive; this test inspects the link graph.
@@ -153,7 +158,7 @@ def test_only_dispatch_sources_switch_between_jit_and_aot(configured, jit):
             sources.update(group)
             unity_groups.append(group)
     assert sources == (EXPECTED_AOT if jit else EXPECTED_AOT | DISPATCH_SOURCES)
-    assert len(commands) == (10 if jit else 14)
+    assert len(commands) == (11 if jit else 15)
     assert len(unity_groups) == 1
     group = unity_groups[0]
     assert set(group) == {
@@ -172,6 +177,8 @@ def test_only_dispatch_sources_switch_between_jit_and_aot(configured, jit):
     for item in commands:
         flags = item.get("arguments") or shlex.split(item["command"])
         assert {"--npu-arch=dav-3510", "-xasc", "-DMULTI_INSTANCE", "-DUSE_SIMT", "-DL2_CACHE_HINT"} <= set(flags)
+        is_reduce = Path(item["file"]).name == "reduce_grads.cpp"
+        assert ("-DDEEPEP_HAS_UDMA_PUT_REDUCE=1" in flags) == (is_reduce and dynamic)
         assert ("-dc" in flags) == dynamic
         assert ("-DDEEPEP_DISPATCH_AOT=1" in flags) == (not jit)
     assert not list((child / "CMakeFiles").rglob("*.o")), "Configure-only audit unexpectedly compiled a target object"

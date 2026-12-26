@@ -620,6 +620,45 @@ class ElasticBuffer(BufferLifecycle):
         self._ensure_alive(allow_aborted=True)
         return 1, self.num_ranks
 
+    def lb_get_theoretical_num_sms(self) -> int:
+        """LB uses one AI core (two AIVs) by default on Ascend 950."""
+        return 1
+
+    def lb_reduce_grads(
+        self,
+        redundant_expert_grads: Any,
+        expert_grads: Any,
+        redundancy_mapping: Any,
+        num_sms: int = 0,
+        previous_event: Optional[EventHandle] = None,
+    ) -> EventOverlap:
+        """Accumulate redundant FP32 gradients in place on Global Clos UDMA.
+
+        All ranks use identical shapes, num_sms and int32 [world, slots] mapping.
+        Entry [b, s] routes row s of rank b's [slots, hidden] tensor to the global expert
+        it names in the distributed [local_experts, hidden] output. -1 skips a
+        slot. Each gradient row must be 32-byte aligned. Ordinary contiguous
+        NPU tensors are staged through the Buffer's symmetric workspace.
+
+        num_sms counts AI cores. Zero selects the LB default. Wait on the
+        returned event before reading the result or modifying any inputs.
+        """
+        self._ensure_alive()
+        if self.transport != "udma" or self.enable_fast_recovery:
+            raise NotImplementedError("lb_reduce_grads requires Global Clos UDMA without fast recovery")
+        _validate_nonnegative_int("num_sms", num_sms)
+        cores = 2 * (num_sms or self.lb_get_theoretical_num_sms())
+        if cores > self.num_device_aiv:
+            raise ValueError(f"num_sms exceeds {self.num_device_aiv // 2} AI cores")
+        if previous_event is not None and not isinstance(previous_event, EventHandle):
+            raise TypeError("previous_event must be an EventHandle or None")
+
+        tensors = (redundant_expert_grads, expert_grads, redundancy_mapping)
+        dependency = previous_event if previous_event is not None else EventHandle()
+        with _use_stream_after_event(self._communication_stream, dependency):
+            self._native.lb_reduce_grads(*tensors, cores)
+            return self._finish_comm_event(True, tensors)
+
     def get_theoretical_num_sms(
         self,
         num_experts: int,

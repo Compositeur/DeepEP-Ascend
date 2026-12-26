@@ -129,6 +129,45 @@ combine 先完整生成连续 unpermute 输出，再使用普通 combine 发送�
 
 库不创建或销毁调用方的进程组，不初始化、重置或释放调用方的 NPU 设备。使用和销毁 Buffer 时保持创建时的设备与 ACL context。
 
+### Global Clos 冗余专家梯度归约
+
+Ascend 950 的 Global Clos V2 UDMA 后端提供 `ElasticBuffer.lb_reduce_grads`。接口沿用 [DeepSeek 的梯度归约语义](https://github.com/deepseek-ai/DeepEP-Ascend/blob/574659ecb8808515d9c7dc1e42a49dfc0f4ddf71/deep_ep/buffers/ep.py#L704-L728)。当前要求 `enable_fast_recovery=False`。
+
+```python
+done = buffer.lb_reduce_grads(
+    redundant_expert_grads, expert_grads, redundancy_mapping,
+    num_sms=0, previous_event=None,
+)
+done.wait()
+```
+
+所有 rank 按同一顺序调用，使用相同的形状、映射和 `num_sms`。设 EP 组有 P 个 rank，每卡持有 L 个原始专家和 R 个冗余槽，H 是展平后的每行元素数。
+
+| 参数 | 约束 |
+| --- | --- |
+| `redundant_expert_grads` | FP32 `[R, H]`，只读，允许 R 为零 |
+| `expert_grads` | FP32 `[L, H]`，L 为正，保留原值并原位累加，不能与两个输入重叠 |
+| `redundancy_mapping` | INT32 `[P, R]`，所有 rank 上内容相同，空槽填 `-1` |
+
+当 `mapping[b, s] = g` 时，rank b 的第 s 行加到 rank `g // L` 的第 `g % L` 行。同卡和重复槽逐项累加。除 `-1` 外，编号必须在 `[0, P * L)` 内，越界会触发设备错误。两个梯度张量均可使用普通 NPU 存储，起始地址及每行字节数按 32 字节对齐，H 为正且是 8 的倍数。三个张量必须在当前 NPU 上连续存储。
+
+`num_sms` 按 AI Core 计，0 默认使用 1 个 AI Core（2 个 AIV）。通信流等待传入的 `EventHandle`，省略时等待当前流。读取结果或修改输入前，在使用方流上调用返回的 `EventOverlap.wait()`。再次调用会在已有结果上继续累加。
+
+#### 实现与验证
+
+借用方只用本 rank 的槽位发起写归约。各 rank 先把原始梯度分窗复制到对称工作区，每轮按环形排列确定写入方和目标，每个目标仅由一个发送方写入。每次提交后等待 QP0 完成，轮间同步。最后处理同卡原子加并写回原始梯度。该调度每个窗口需要 P 轮，规模较大时应测量同步开销。
+
+兼容的 SDK 若提供 [批量 PUT 归约](https://gitcode.com/cann/shmem/blob/c6a1fff90385e044347ff921ec9db1a27c731d27/include/device/gm2gm/engine/shmem_device_udma.h#L410-L443)，直接调用 `aclshmemx_udma_put_reduce_nbi<float, ACLSHMEMX_REDUCE_ADD>`。本项目锁定的 SHMEM `5dd4c37` 仅公开标量加，[DeviceOps::Reduce](../csrc/direct/kernels/lb/reduce_grads.cpp) 使用该版 SHMEM 的 `UDMA_OP_WRITE_WITH_REDUCE` 构造批量 FP32 ADD 请求，提交和完成计数由 SHMEM 管理。请保留工程所需的共享 Jetty 和多实例 ABI。
+
+预留控制区和 notify 数据后，对称工作区至少需要 64 字节。单行可跨窗口，每个 UDMA 请求上限为 256 MiB。不同归约次序下 FP32 末位可能不同。构建时检查安装的 `shmem_device_udma.h`，选择与 SDK 匹配的实现。切换 SDK 后请重新构建。当前尚未完成 Ascend 950 实卡验证。
+
+在源码目录执行主机调度测试。安装本分支的 wheel 并配置好 Global Clos 环境后，可运行两卡对照测试。
+
+```bash
+python -m pytest -q tests/runtime/test_reduce_grads_host.py
+torchrun --standalone --nproc-per-node=2 tests/clos/source/test_reduce_grads.py
+```
+
 ### 容量与运行时
 
 #### Global Clos 多 Buffer
