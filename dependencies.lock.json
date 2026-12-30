@@ -3,15 +3,15 @@
   "cann_version": "9.2.0",
   "shmem": {
     "repository": "https://gitcode.com/cann/shmem",
-    "ref": "refs/heads/dev",
-    "revision": "f0eab21fc8c43279df1ffffc13fb50693c7f838d",
+    "ref": "refs/merge-requests/1275/head",
+    "revision": "cabd9ba1a8164fb88e762802ebb17af5a57eeb07",
     "distribution": "pinned third-party/shmem submodule or external SDK; headers and library recorded by record_shmem_sdk.py",
     "header_sha256_lf": {
       "host/shmem_host_def.h": "0a4f4455b9e6f1eb25353c54cb03d1bd48cabe2f8d3b4c7ead1ba81185cdaf95",
       "host/init/shmem_host_init.h": "3b767b6fdc1b6d41c349f1af781b4acab894f281c175c18dd74acf5370f475f1",
       "host/mem/shmem_host_heap.h": "5ef864fd9c6c812169de6e1dfbbb6b55481cd9cb67e543a681c3e19d5ce627b4",
       "host/data_plane/shmem_host_cc.h": "dc8704f0d3fe00abe99ad5c9fa0bb74a79f7cda8c2af9242dc717cdd9f45ceb6",
-      "host_device/shmem_common_types.h": "ac3f6d3a897e4ff680db84f480f378341cbfb11e87a41830fecddf1a61e6ab47",
+      "host_device/shmem_common_types.h": "9d44d2f71c679a78866ccfa29b70cd3b7402b804ab8a7928dc3ebda6f69ae627",
       "host_device/shmem_common_macros.h": "62b6cd714837724200d5696708da60e138aab95236ae1c8297e84f979a41be50"
     },
     "dynamic_header_sha256_lf": {

@@ -129,6 +129,45 @@ combine 先完整生成连续 unpermute 输出，再使用普通 combine 发送�
 
 库不创建或销毁调用方的进程组，不初始化、重置或释放调用方的 NPU 设备。使用和销毁 Buffer 时保持创建时的设备与 ACL context。
 
+### Global Clos 冗余专家梯度归约
+
+Ascend 950 的 Global Clos V2 UDMA 后端提供 `ElasticBuffer.lb_reduce_grads`。当前要求 `enable_fast_recovery=False`。
+
+```python
+done = buffer.lb_reduce_grads(
+    redundant_expert_grads, expert_grads, redundancy_mapping,
+    num_sms=0, previous_event=None,
+)
+done.wait()
+```
+
+所有 rank 按同一顺序调用，使用相同的形状、映射和 `num_sms`。设 EP 组有 P 个 rank，每卡持有 L 个原始专家和 R 个冗余槽，H 是展平后的每行元素数。
+
+| 参数 | 约束 |
+| --- | --- |
+| `redundant_expert_grads` | FP32 `[R, H]`，只读，允许 R 为零 |
+| `expert_grads` | FP32 `[L, H]`，L 为正，保留原值并原位累加，不能与两个输入重叠 |
+| `redundancy_mapping` | INT32 `[P, R]`，所有 rank 上内容相同，空槽填 `-1` |
+
+当 `mapping[b, s] = g` 时，rank b 的第 s 行加到 rank `g // L` 的第 `g % L` 行。同卡和重复槽逐项累加。除 `-1` 外，编号必须在 `[0, P * L)` 内，越界会触发设备错误。两个梯度张量均可使用普通 NPU 存储，起始地址及每行字节数按 32 字节对齐，H 为正且是 8 的倍数。三个张量必须在当前 NPU 上连续存储。
+
+`num_sms` 按 AI Core 计，0 默认使用 1 个 AI Core（2 个 AIV）。通信流等待传入的 `EventHandle`，省略时等待当前流。读取结果或修改输入前，在使用方流上调用返回的 `EventOverlap.wait()`。再次调用会在已有结果上继续累加。
+
+#### 实现与验证
+
+每个 rank 分窗将冗余梯度写入对称工作区。原始专家所在 rank 按槽位遍历，从下一个 rank 开始轮转，最后处理同卡槽。单个 AIV 在 QP0 上发起远端读归约，将远端梯度直接累加到本地 `expert_grads`。每次请求后调用 `aclshmemx_udma_quiet(peer)` 等待完成。同卡槽使用本地 FP32 原子加。所有 rank 完成读取后才能复用窗口。
+
+[归约内核](../csrc/direct/kernels/lb/reduce_grads.cpp) 直接调用 [SHMEM !1275](https://gitcode.com/cann/shmem/pull/1275) 提供的 `aclshmemx_udma_get_reduce_nbi<float, ACLSHMEMX_REDUCE_ADD>`。源地址使用本地对称窗口中的对应位置，由 SHMEM 映射到远端。目标地址是本地已有初值的梯度行。使用外部 SDK 时也需要该接口。
+
+扣除控制区和 notify 数据后，对称工作区至少需要 32 字节。单行可跨窗口，每个请求最多传输 256 MiB，长度参数按 FP32 元素数计。改变累加次序可能影响 FP32 末位。切换 SDK 后请重新构建 wheel。当前尚未完成 Ascend 950 实卡验证。
+
+在源码目录执行主机调度测试。安装 wheel 并配置 Global Clos 环境后，至少用两卡验证。四卡用例还会检查三个远端向一个原始专家按序累加的结果。
+
+```bash
+python -m pytest -q tests/runtime/test_reduce_grads_host.py
+torchrun --standalone --nproc-per-node=4 tests/clos/source/test_reduce_grads.py
+```
+
 ### 容量与运行时
 
 #### Global Clos 多 Buffer
