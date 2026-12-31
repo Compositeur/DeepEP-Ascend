@@ -11,10 +11,11 @@ the extension fail explicitly. See docs/api.md.
 from ._config import Config
 from ._legacy_imports import register as _register_legacy_imports
 from .buffer import Buffer
+from .buffers.allocator import BufferAllocator
 from .buffers.elastic import ElasticBuffer, EPHandle
 from .utils import EventHandle, EventOverlap
 
-__all__ = ["Buffer", "ElasticBuffer", "EPHandle", "Config", "EventHandle", "EventOverlap", "permute", "unpermute"]
+__all__ = ["Buffer", "ElasticBuffer", "EPHandle", "Config", "EventHandle", "EventOverlap", "permute", "unpermute", "BufferAllocator"]
 
 _register_legacy_imports(__name__)
 del _register_legacy_imports

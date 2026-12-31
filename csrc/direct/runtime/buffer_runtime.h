@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -29,7 +30,7 @@ public:
                   int64_t udma_peers_per_group_per_worker = 0, int64_t udma_workers_per_peer = 1,
                   int64_t udma_qps_per_worker = 1, bool auto_resources = false, std::string auto_qp_plans = {},
                   bool combine_notify = false, bool fused_layout_notify = false, int64_t shmem_init_timeout_secs = 600,
-                  bool defer_for_rebuild = false);
+                  bool defer_for_rebuild = false, int64_t num_lb_bytes = 0);
 
     ~BufferRuntime() noexcept;
 
@@ -174,12 +175,20 @@ public:
         c10::optional<torch::Tensor> single_source_slots = c10::nullopt,
         c10::optional<torch::Tensor> rank_prefix_matrix = c10::nullopt);
 
+    torch::Tensor LbStorage();
+    bool LbStorageInUse() const;
+    void PrefetchWeights(const std::vector<torch::Tensor>& outputs, const std::vector<torch::Tensor>& inputs,
+                         const torch::Tensor& mapping, int64_t cores);
+    void ReduceGrads(torch::Tensor src, torch::Tensor dst, torch::Tensor mapping, int64_t num_aiv);
+
     void ElasticBarrier(int64_t num_aiv);
 
 private:
     void AllocateCommMeta();
     void AllocateOutputControl();
     void AllocateWorkspace();
+    void AllocateLbWorkspace();
+    void CheckLbView(const torch::Tensor& view) const;
     void FreeResources();
     void ReleaseResources(bool synchronize);
     void DestroyNoThrow() noexcept;
@@ -189,6 +198,7 @@ private:
     int64_t rank_;
     int64_t num_ranks_;
     int64_t num_bytes_;
+    int64_t num_lb_bytes_;
     int64_t local_mem_size_;
     std::string transport_;
     int64_t data_op_engine_type_;
@@ -205,6 +215,9 @@ private:
     std::shared_ptr<trace::KernelTrace> kernel_trace_;
     void* comm_meta_ptr_{nullptr};
     void* workspace_ptr_{nullptr};
+    void* lb_workspace_ptr_{nullptr};
+    // The allocation belongs to SHMEM. Track the exported Storage, including aliases.
+    std::optional<c10::weak_intrusive_ptr<c10::StorageImpl>> lb_storage_;
     void* dispatch_output_control_{nullptr};
     static constexpr uint64_t kCommMetaBytes = 2ULL * 1024ULL * 1024ULL;
 };

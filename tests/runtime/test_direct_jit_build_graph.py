@@ -26,6 +26,8 @@ EXPECTED_AOT = {
     "csrc/kernels/combine/reuse.cpp",
     "csrc/kernels/combine/combine_ep8.cpp",
     "csrc/kernels/combine/low_latency.cpp",
+    "csrc/direct/kernels/lb/prefetch_weights.cpp",
+    "csrc/direct/kernels/lb/reduce_grads.cpp",
     "csrc/direct/kernels/abi.cpp",
     "csrc/direct/kernels/kernel_trace.cpp",
     "csrc/direct/kernels/dispatch/dispatch_layout.cpp",
@@ -153,7 +155,7 @@ def test_only_dispatch_sources_switch_between_jit_and_aot(configured, jit):
             sources.update(group)
             unity_groups.append(group)
     assert sources == (EXPECTED_AOT if jit else EXPECTED_AOT | DISPATCH_SOURCES)
-    assert len(commands) == (10 if jit else 14)
+    assert len(commands) == (12 if jit else 16)
     assert len(unity_groups) == 1
     group = unity_groups[0]
     assert set(group) == {
@@ -207,6 +209,8 @@ def test_dispatch_sources_belong_to_the_matching_device_library(configured, jit)
             Path(source["path"]).as_posix() for source in generated["sources"] if not source.get("isGenerated", False)
         }
         direct = target["name"] == "deepep_clos_kernels"
+        for source in ("prefetch_weights.cpp", "reduce_grads.cpp"):
+            assert any(path.endswith(f"csrc/direct/kernels/lb/{source}") for path in generated_sources) == direct
         for source in DISPATCH_SOURCES:
             belongs = source.startswith("csrc/direct/") == direct
             assert any(path.endswith(source) for path in generated_sources) == (not jit and belongs)

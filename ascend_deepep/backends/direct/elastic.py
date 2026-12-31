@@ -5,8 +5,9 @@ from __future__ import annotations
 import math
 import os
 from contextlib import contextmanager, nullcontext
-from typing import Any, List, Optional, Tuple, Union
+from typing import TYPE_CHECKING, Any, List, Optional, Sequence, Tuple, Union
 
+from ascend_deepep.buffers.allocator import BufferAllocator
 from ascend_deepep.errors import NotifyWaitAborted
 from ascend_deepep.utils.api_statistics import initialize_api_statistics, record_native
 
@@ -33,6 +34,10 @@ from .config import Config, _direct_buffer_size_hint, _MAX_NUM_AIV
 from .dtypes import topk_idx_t
 from .event import EventHandle, EventOverlap
 from .udma_policy import resolve_udma_policy
+
+
+if TYPE_CHECKING:
+    import torch
 
 
 _ELASTIC_BUFFER_ALIGNMENT = 2 * 1024 * 1024
@@ -114,6 +119,13 @@ class ElasticBuffer(BufferLifecycle):
     """
 
     _failed_event_tensors = None
+    _num_lb_bytes = 0
+    _lb_validate_layout = False
+
+    @property
+    def num_lb_bytes(self) -> int:
+        """Bytes reserved for symmetric LB tensors, excluding the EP workspace."""
+        return self._num_lb_bytes
 
     @property
     def shmem_init_timeout_secs(self) -> int:
@@ -167,6 +179,8 @@ class ElasticBuffer(BufferLifecycle):
         combine_notify: bool = False,
         fused_layout_notify: bool = False,
         enable_fast_recovery: bool = False,
+        lb_allocation_plan_or_num_bytes: Union[BufferAllocator, int] = 0,
+        lb_validate_layout: bool = False,
     ) -> None:
         if type(enable_fast_recovery) is not bool:
             raise TypeError("enable_fast_recovery must be a bool")
@@ -291,6 +305,26 @@ class ElasticBuffer(BufferLifecycle):
         _validate_group_consensus(resolved_group, "num_bytes", num_bytes)
         _validate_group_consensus(resolved_group, "use_1g_huge_pages", use_1g_huge_pages)
 
+        lb = lb_allocation_plan_or_num_bytes
+        plan = lb if isinstance(lb, BufferAllocator) else None
+        lb_bytes = plan.num_bytes if plan is not None else lb
+        try:
+            _validate_nonnegative_int("num_lb_bytes", lb_bytes)
+            if type(lb_validate_layout) is not bool:
+                raise TypeError("lb_validate_layout must be a bool")
+            if lb_bytes % 32:
+                raise ValueError("LB byte capacity must fit int64 and be aligned to 32 bytes")
+            if lb_bytes and (transport != "udma" or enable_fast_recovery or not explicitly_destroy):
+                raise ValueError("LB storage requires Global Clos UDMA, explicitly_destroy=True and no fast recovery")
+            layout = (lb_bytes, plan._layout() if plan is not None else None, lb_validate_layout)
+        except (ValueError, TypeError, OverflowError) as error:
+            # Invalid plans must participate in the same preflight as valid peers.
+            _validate_group_consensus(resolved_group, "LB allocation plan", str(error))
+            raise
+        _validate_group_consensus(resolved_group, "LB allocation plan", layout)
+        self._num_lb_bytes = lb_bytes
+        self._lb_validate_layout = lb_validate_layout
+        self._lb_consumers = []
         self.group = resolved_group
         self.rank_idx = rank
         self.rank = rank
@@ -379,7 +413,7 @@ class ElasticBuffer(BufferLifecycle):
                 combine_notify,
                 fused_layout_notify,
                 shmem_init_timeout_secs,
-                *((True,) if rebuild else ()),
+                *((False, lb_bytes) if lb_bytes else ((True,) if rebuild else ())),
             )
 
         with _BOOTSTRAP_LOCK:
@@ -400,6 +434,40 @@ class ElasticBuffer(BufferLifecycle):
         if trace_enabled:
             self._attach_runtime_trace()
         initialize_api_statistics()
+        if plan is not None:
+            self._materialize_lb(plan)
+
+    def _materialize_lb(self, plan):
+        swaps = []
+        error = None
+        try:
+            swaps = plan._bind(self._native.lb_storage())
+        except Exception as exc:
+            error = str(exc) or type(exc).__name__
+        errors = _bootstrap_all_gather(self.group, None, self.num_ranks, error)
+        if any(errors):
+            plan._rollback(swaps)
+            self._destroy_runtime()
+            raise RuntimeError(f"failed to create symmetric LB views: {errors}")
+        plan._commit()
+
+    @exclusive
+    def lb_storage(self):
+        """Export the byte region once when constructed with an explicit byte count."""
+        self._ensure_alive()
+        if not self.num_lb_bytes:
+            raise RuntimeError("no LB storage was requested")
+        return self._native.lb_storage()
+
+    @exclusive
+    def record_lb_use(self) -> None:
+        """Order the next LB operation after this stream's last use of an LB view."""
+        self._ensure_alive()
+        if not self.num_lb_bytes:
+            raise RuntimeError("no LB storage was requested")
+        if _is_capturing():
+            raise RuntimeError("record LB consumers outside NPU graph capture")
+        self._lb_consumers.append(EventHandle())
 
     def _bind_runtime(self):
         self.num_device_aiv = int(self._native.num_device_aiv())
@@ -512,6 +580,8 @@ class ElasticBuffer(BufferLifecycle):
         self.runtime = None
 
     def _destroy_for_reinitialize(self) -> None:
+        if self.num_lb_bytes:
+            raise RuntimeError("release LB views, destroy the Buffer and construct a fresh LB plan")
         self._destroy_runtime()
 
     @exclusive
@@ -531,6 +601,11 @@ class ElasticBuffer(BufferLifecycle):
                 raise RuntimeError("Cannot collectively destroy a Buffer with incomplete local abort")
             if self._destroyed:
                 return
+            if self.num_lb_bytes:
+                live = _bootstrap_all_gather(self.group, None, self.num_ranks, self._native.lb_storage_in_use())
+                if any(live):
+                    ranks = [rank for rank, busy in enumerate(live) if busy]
+                    raise RuntimeError(f"release LB tensors, aliases and pending event owners on ranks {ranks}")
             self.barrier(use_comm_stream=True, with_cpu_sync=True)
             try:
                 self._detach_trace(synchronized=True)
@@ -619,6 +694,110 @@ class ElasticBuffer(BufferLifecycle):
     def get_logical_domain_size(self) -> Tuple[int, int]:
         self._ensure_alive(allow_aborted=True)
         return 1, self.num_ranks
+
+    def lb_get_theoretical_num_sms(self) -> int:
+        """LB uses one AI core (two AIVs) by default on Ascend 950."""
+        return 1
+
+    def _lb_cores(self, num_sms, previous_event):
+        self._ensure_alive()
+        if self.transport != "udma" or self.enable_fast_recovery:
+            raise NotImplementedError("LB exchange requires Global Clos UDMA without fast recovery")
+        if (self.num_lb_bytes or self._lb_validate_layout) and _is_capturing():
+            raise RuntimeError("LB storage cannot be captured in an NPU graph")
+        _validate_nonnegative_int("num_sms", num_sms)
+        cores = 2 * (num_sms or self.lb_get_theoretical_num_sms())
+        if cores > self.num_device_aiv:
+            raise ValueError(f"num_sms exceeds {self.num_device_aiv // 2} AI cores")
+        if previous_event is not None and not isinstance(previous_event, EventHandle):
+            raise TypeError("previous_event must be an EventHandle or None")
+        return cores
+
+    def _check_lb_layout(self, operation, views, inputs, mapping, cores):
+        # Optional host collective for integration checks. Compare offsets, not
+        # absolute virtual addresses, since peer mappings are instance-local.
+        if not self._lb_validate_layout:
+            return
+
+        def spec(t):
+            return tuple(t.shape), str(t.dtype), t.is_contiguous()
+
+        offsets = tuple(t.storage_offset() * t.element_size() for t in views) if self.num_lb_bytes else ()
+        descriptor = (operation, cores, offsets, tuple(map(spec, views)), tuple(map(spec, inputs)), spec(mapping))
+        _validate_group_consensus(self.group, "LB operation and tensor layout", descriptor)
+
+    def _submit_lb(self, launch, args, tensors, previous_event):
+        dependency = previous_event if previous_event is not None else EventHandle()
+        with _use_stream_after_event(self._communication_stream, dependency):
+            if self.num_lb_bytes:
+                for event in self._lb_consumers:
+                    event.current_stream_wait()
+                self._lb_consumers.clear()
+            launch(*args)
+            return self._finish_comm_event(True, tensors)
+
+    @exclusive
+    def lb_prefetch_weights(
+        self,
+        redundant_expert_weights: Union[torch.Tensor, Sequence[torch.Tensor]],
+        expert_weights: Union[torch.Tensor, Sequence[torch.Tensor]],
+        redundancy_mapping: Any,
+        num_sms: int = 0,
+        previous_event: Optional[EventHandle] = None,
+    ) -> EventOverlap:
+        """Push weights and optional scales into corresponding redundant slots.
+
+        With an LB region, destinations must be symmetric views at the same
+        offsets on every rank. Slot -1 is left untouched. Wait before use.
+        """
+        import torch
+
+        cores = self._lb_cores(num_sms, previous_event)
+
+        def as_list(value):
+            items = [value] if isinstance(value, torch.Tensor) else list(value)
+            if not items or not all(isinstance(item, torch.Tensor) for item in items):
+                raise ValueError("expected a tensor or a nonempty sequence of tensors")
+            return items
+
+        outputs, inputs = as_list(redundant_expert_weights), as_list(expert_weights)
+        if len(outputs) != len(inputs):
+            raise ValueError("source and destination tensor counts must match")
+        if not isinstance(redundancy_mapping, torch.Tensor):
+            raise TypeError("redundancy_mapping must be a tensor")
+        self._check_lb_layout("prefetch", outputs, inputs, redundancy_mapping, cores)
+        return self._submit_lb(
+            self._native.lb_prefetch_weights,
+            (outputs, inputs, redundancy_mapping, cores),
+            (*outputs, *inputs, redundancy_mapping),
+            previous_event,
+        )
+
+    @exclusive
+    def lb_reduce_grads(
+        self,
+        redundant_expert_grads: Any,
+        expert_grads: Any,
+        redundancy_mapping: Any,
+        num_sms: int = 0,
+        previous_event: Optional[EventHandle] = None,
+    ) -> EventOverlap:
+        """Accumulate redundant FP32 gradients in place on Global Clos UDMA.
+
+        All ranks use identical shapes, num_sms and int32 [world, slots] mapping.
+        Entry [b, s] routes row s of rank b's [slots, hidden] tensor to the global expert
+        it names in the distributed [local_experts, hidden] output. -1 skips a
+        slot. Each gradient row must be 32-byte aligned. Only redundant rows
+        are exposed symmetrically. LB views are read in place, while ordinary
+        inputs on a Buffer without LB storage are staged in bounded windows.
+
+        num_sms counts AI cores. Zero selects the LB default. Wait on the
+        returned event before reading the result or modifying any inputs.
+        """
+        cores = self._lb_cores(num_sms, previous_event)
+        tensors = (redundant_expert_grads, expert_grads, redundancy_mapping)
+        self._check_lb_layout("reduce", (redundant_expert_grads,), (expert_grads,), redundancy_mapping, cores)
+        return self._submit_lb(self._native.lb_reduce_grads, (*tensors, cores), tensors, previous_event)
 
     def get_theoretical_num_sms(
         self,
@@ -1528,6 +1707,11 @@ class ElasticBuffer(BufferLifecycle):
                 )
                 return
             if getattr(self, "_destroyed", True):
+                return
+            if self.num_lb_bytes and getattr(self, "_native", None) is not None:
+                # Never let Python GC collectively release an exported symmetric
+                # allocation. A missed explicit destroy must fail closed.
+                _ORPHANED_NATIVE_RESOURCES.append((self._native, self._communication_stream))
                 return
             if not getattr(self, "explicitly_destroy", True):
                 try:

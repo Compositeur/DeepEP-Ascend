@@ -140,6 +140,7 @@ public:
     {
         return peers_per_group_per_worker_;
     }
+    uint32_t PrefetchLanes(uint32_t cores) const;
 
 private:
     const bool combine_notify_ = false;

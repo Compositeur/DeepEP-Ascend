@@ -440,6 +440,20 @@ std::vector<uint64_t> ShmemInstance::PeerQpMasks() const
     return masks;
 }
 
+uint32_t ShmemInstance::PrefetchLanes(uint32_t cores) const
+{
+    // Peers may share a jetty. Each sender owns one QP index across all
+    // remote peers, including those with sparse QP reservations.
+    const auto masks = PeerQpMasks();
+    uint32_t lanes = std::min(cores, ascend_deepep::udma::kQpCount);
+    for (int peer = 0; peer < world_size_; ++peer) {
+        if (peer == rank_) continue;
+        while (lanes && (masks[peer] & ((1ULL << lanes) - 1)) != (1ULL << lanes) - 1) --lanes;
+    }
+    TORCH_CHECK(lanes, "weight prefetch requires QP 0 for all remote peers");
+    return lanes;
+}
+
 void ShmemInstance::InitRuntime()
 {
     if (sdk_state_ != SdkState::Empty) {

@@ -129,6 +129,96 @@ combine 先完整生成连续 unpermute 输出，再使用普通 combine 发送�
 
 库不创建或销毁调用方的进程组，不初始化、重置或释放调用方的 NPU 设备。使用和销毁 Buffer 时保持创建时的设备与 ACL context。
 
+### Global Clos 冗余专家内存与权重预取
+
+Ascend 950 Global Clos V2 UDMA 支持专用 LB 对称区。主专家权重和梯度仍由 PyTorch 分配。冗余权重、量化系数和 FP32 梯度可作为同一块独立 SHMEM 分配的 Tensor 视图，不占用 Dispatch/Combine 工作区。构建 wheel 前，请确认 SHMEM SDK 支持 UDMA PUT 和 GET_REDUCE。
+
+| 构造参数 `lb_allocation_plan_or_num_bytes` | 冗余张量 | 通信方式 |
+| --- | --- | --- |
+| 默认 `0` | 普通 NPU Tensor | 使用 EP 工作区分窗中转 |
+| `ascend_deepep.BufferAllocator` | 计划中的 Tensor | 直接 PUT / GET_REDUCE |
+| 32 字节对齐的正整数 | 从 `buffer.lb_storage()` 导出的视图 | 直接 PUT / GET_REDUCE |
+
+所有 rank 使用相同的 EP 组、布局、分配次序、Tensor 字节偏移和算子调用顺序。构造时集体核对计划。启用 `lb_validate_layout=True` 还会逐次检查调用类型、核数、形状、数据类型、连续性和偏移，适用于联调，会引入主机集合通信。映射内容须由调用方保证一致。任一卡本地参数错误时停止整个作业，避免其他 rank 等待错误的集合操作。
+
+```python
+import torch
+import ascend_deepep
+
+# group、mapping、主专家张量及下方的计算函数由训练程序提供。
+plan = ascend_deepep.BufferAllocator()
+weights = plan.allocate((slots, hidden), torch.bfloat16)
+scales = plan.allocate((slots, 8), torch.float32)
+grads = plan.allocate((slots, hidden), torch.float32)
+buffer = ascend_deepep.ElasticBuffer(
+    group, num_bytes=ep_bytes, machine_type="global_clos",
+    explicitly_destroy=True, lb_allocation_plan_or_num_bytes=plan,
+)
+
+buffer.lb_prefetch_weights(
+    [weights, scales], [expert_weights, expert_scales], mapping,
+).wait()
+grads.zero_()
+# 计算直接消费冗余权重，并将反向贡献写入 grads，主梯度预先写入本地贡献。
+run_expert_forward_backward(weights, scales, grads)
+buffer.lb_reduce_grads(grads, expert_grads, mapping).wait()
+
+# 所有 rank 完成计算后，释放所有别名以及持有它们的事件和计算图。
+del weights, scales, grads
+buffer.destroy()
+```
+
+`allocate` 先返回 meta 占位，Buffer 构造后原对象绑定 NPU 地址。绑定前不要创建别名或修改占位。计划只能使用一次。手动指定字节数时可一次性导出一维 uint8 张量，再用 `storage.narrow(0, offset, nbytes).view(dtype).view(shape)` 分区。不要扩容、重绑或用会分配副本的转换替换视图。直接模式下，非空冗余张量必须属于当前 Buffer。主专家和冗余槽位必须避免读写重叠。
+
+`lb_prefetch_weights(redundant_expert_weights, expert_weights, redundancy_mapping, num_sms=0, previous_event=None)` 接受单个 Tensor 或一一对应的非空序列。设每卡 L 个主专家、R 个冗余槽。每组源为 `[L, ...]`，目标为 `[R, ...]`，按行逐字节复制，支持独立的量化系数。每行大小相同且为 32 字节的正整数倍，首地址按 32 字节对齐。映射 `[rank, slot]` 指定目标槽对应的全局专家编号，`-1` 保留原值。远端请求按可用 QP 分流、按 64 MiB 切分并等待完成，同卡槽直接本地复制。
+
+#### 生命周期与同步
+
+- 两个算子均要求 `enable_fast_recovery=False`。专用 LB 区要求 `explicitly_destroy=True`，不支持图捕获和原位重建。需更换布局时先销毁，再创建新计划和 Buffer。
+- 所有 rank 包括无有效槽的 rank 都需参与。每次提交可通过 `previous_event` 指定依赖，默认等待当前计算流。使用结果前在对应流调用 `wait()`。在额外消费流上读完 LB 区后调用 `buffer.record_lb_use()`，下一次 LB 操作将在通信流等待这些事件。跨层复用权重前先完成需要它的反向计算。梯度不会自动清零。
+- 建议单一主机线程按全组一致顺序提交。EP 和 LB 复用通信流且遵守共享 Jetty 的串行要求，可与独立计算重叠。不可并发修改正在发送、接收或归约的存储。
+- `wait()` 向当前流插入依赖。保留的 EventOverlap 仍可能持有 Tensor。显式销毁前停止提交，释放所有视图、切片、事件和框架保存的别名。任一卡仍有引用时，所有 rank 一起拒绝销毁，释放后可重试。销毁经过设备同步和全组屏障。异常 `abort_local()` 仅用于完成本机排空和远端隔离之后，不会发起集体释放。
+
+### Global Clos 冗余专家梯度归约
+
+Ascend 950 的 Global Clos V2 UDMA 后端提供 `ElasticBuffer.lb_reduce_grads`。当前要求 `enable_fast_recovery=False`。
+
+```python
+done = buffer.lb_reduce_grads(
+    redundant_expert_grads, expert_grads, redundancy_mapping,
+    num_sms=0, previous_event=None,
+)
+done.wait()
+```
+
+所有 rank 按同一顺序调用，使用相同的形状、映射和 `num_sms`。设 EP 组有 P 个 rank，每卡持有 L 个原始专家和 R 个冗余槽，H 是展平后的每行元素数。
+
+| 参数 | 约束 |
+| --- | --- |
+| `redundant_expert_grads` | FP32 `[R, H]`，只读，允许 R 为零 |
+| `expert_grads` | FP32 `[L, H]`，L 为正，保留原值并原位累加，不能与两个输入重叠 |
+| `redundancy_mapping` | INT32 `[P, R]`，所有 rank 上内容相同，空槽填 `-1` |
+
+当 `mapping[b, s] = g` 时，rank b 的第 s 行加到 rank `g // L` 的第 `g % L` 行。同卡和重复槽逐项累加。除 `-1` 外，编号必须在 `[0, P * L)` 内，越界会触发设备错误。主梯度使用普通 NPU 存储，冗余梯度按 Buffer 模式选择存储。起始地址及每行字节数按 32 字节对齐，H 为正且是 8 的倍数。三个张量必须在当前 NPU 上连续存储。
+
+`num_sms` 按 AI Core 计，0 默认使用 1 个 AI Core（2 个 AIV）。通信流等待传入的 `EventHandle`，省略时等待当前流。读取结果或修改输入前，在使用方流上调用返回的 `EventOverlap.wait()`。再次调用会在已有结果上继续累加。
+
+#### 实现与验证
+
+专用 LB 模式从冗余梯度视图直接读取，默认模式先分窗将冗余梯度写入对称工作区。原始专家所在 rank 按槽位遍历，从下一个 rank 开始轮转，最后处理同卡槽。单个 AIV 在 QP0 上发起远端读归约，将远端梯度直接累加到本地 `expert_grads`。每次请求后调用 `aclshmemx_udma_quiet(peer)` 等待完成。同卡槽使用本地 FP32 原子加。所有 rank 完成读取后才能复用窗口。
+
+[归约内核](../csrc/direct/kernels/lb/reduce_grads.cpp) 直接调用 SHMEM 的 `aclshmemx_udma_get_reduce_nbi<float, ACLSHMEMX_REDUCE_ADD>`。源地址使用本地对称窗口中的对应位置，由 SHMEM 映射到远端。目标地址是本地已有初值的梯度行。使用外部 SDK 时也需要该接口。
+
+仅中转模式要求 EP 工作区在扣除控制区和 notify 数据后至少剩余 32 字节。单行可跨窗口，每个请求最多传输 256 MiB，长度参数按 FP32 元素数计。改变累加次序可能影响 FP32 末位。切换 SDK 后请重新构建 wheel。当前尚未完成 Ascend 950 实卡验证。
+
+在源码目录执行主机调度测试。安装 wheel 并配置 Global Clos 环境后，至少用两卡验证。四卡用例还会检查三个远端向一个原始专家按序累加的结果。
+
+```bash
+python -m pytest -q tests/runtime/test_reduce_grads_host.py
+torchrun --standalone --nproc-per-node=4 tests/clos/source/test_prefetch_weights.py
+torchrun --standalone --nproc-per-node=4 tests/clos/source/test_reduce_grads.py
+```
+
 ### 容量与运行时
 
 #### Global Clos 多 Buffer

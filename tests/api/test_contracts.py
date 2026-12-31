@@ -25,7 +25,7 @@ METHODS = [
 def test_public_exports_and_type_identity():
     # The offline contract covers communication objects; the local operators
     # are project extensions and do not require a communication runtime.
-    assert ascend_deepep.__all__ == BASELINE["exports"] + ["permute", "unpermute"]
+    assert ascend_deepep.__all__ == BASELINE["exports"] + ["permute", "unpermute", "BufferAllocator"]
     from ascend_deepep import token_layout
 
     assert ascend_deepep.permute is token_layout.permute

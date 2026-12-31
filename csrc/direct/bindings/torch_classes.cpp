@@ -27,7 +27,7 @@ static auto buffer_runtime_registry =
     torch::jit::class_<BufferRuntime>("AscendDeepEP", "BufferRuntime")
         .def(torch::jit::init<int64_t, int64_t, int64_t, std::string, bool, std::string, bool, std::vector<int64_t>,
                               std::string, bool, bool, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, bool,
-                              std::string, bool, bool, int64_t, bool>(),
+                              std::string, bool, bool, int64_t, bool, int64_t>(),
              "",
              {torch::arg("rank"),
               torch::arg("num_ranks"),
@@ -51,7 +51,8 @@ static auto buffer_runtime_registry =
               torch::arg("combine_notify") = false,
               torch::arg("fused_layout_notify") = false,
               torch::arg("shmem_init_timeout_secs") = 600,
-              torch::arg("defer_for_rebuild") = false})
+              torch::arg("defer_for_rebuild") = false,
+              torch::arg("num_lb_bytes") = 0})
         .def("is_initialized", &BufferRuntime::IsInitialized)
         .def("_configure_tuning", &BufferRuntime::ConfigureTuning)
         .def("barrier", &BufferRuntime::Barrier)
@@ -209,4 +210,10 @@ static auto buffer_runtime_registry =
               torch::arg("recv_to_expanded_idx"), torch::arg("num_aiv"),
               torch::arg("allocation_stream_id") = c10::IValue(), torch::arg("single_source_slots") = c10::IValue(),
               torch::arg("rank_prefix_matrix") = c10::IValue()})
+        .def("lb_storage", &BufferRuntime::LbStorage)
+        .def("lb_storage_in_use", &BufferRuntime::LbStorageInUse)
+        .def("lb_prefetch_weights", &BufferRuntime::PrefetchWeights)
+        .def("lb_reduce_grads", &BufferRuntime::ReduceGrads, "",
+             {torch::arg("redundant_expert_grads"), torch::arg("expert_grads"), torch::arg("redundancy_mapping"),
+              torch::arg("num_aiv")})
         .def("elastic_barrier", &BufferRuntime::ElasticBarrier);

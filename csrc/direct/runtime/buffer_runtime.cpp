@@ -9,10 +9,13 @@
 #include <stdexcept>
 #include <utility>
 
+#include <ATen/MemoryOverlap.h>
 #include <acl/acl.h>
 
 #include "common/check.h"
 #include "common/dispatch_output.h"
+#include "common/launch.h"
+#include "common/udma_schedule.h"
 #include "common/platform.h"
 #include "common/types.h"
 #ifndef DEEPEP_DISPATCH_AOT
@@ -23,6 +26,7 @@
 #include "ops/combine.h"
 #include "ops/dispatch.h"
 #include "ops/permute.h"
+#include "torch_npu/csrc/aten/common/from_blob.h"
 #include "torch_npu/csrc/core/npu/NPUStream.h"
 #include "shmem.h"
 #include "tiling/platform/platform_ascendc.h"
@@ -94,7 +98,8 @@ void ValidateHugePageMode(bool use_1g_huge_pages, int64_t num_bytes, int64_t dat
     }
 }
 
-int64_t ValidateAndGetLocalMemSize(int64_t rank, int64_t num_ranks, int64_t num_bytes, const std::string& transport)
+int64_t ValidateAndGetLocalMemSize(int64_t rank, int64_t num_ranks, int64_t num_bytes, const std::string& transport,
+                                   int64_t num_lb_bytes)
 {
     if (rank < 0 || num_ranks < kMinimumEpWorldSize || rank >= num_ranks) {
         throw std::invalid_argument("Buffer requires 0 <= rank < num_ranks and num_ranks >= 2");
@@ -108,10 +113,12 @@ int64_t ValidateAndGetLocalMemSize(int64_t rank, int64_t num_ranks, int64_t num_
         transport == "udma"
             ? static_cast<int64_t>(ascend_deepep::udma::OutputControlBytes(static_cast<uint32_t>(num_ranks)))
             : 0;
-    if (num_bytes > kMax - kCommMetaBytes - control_bytes) {
+    TORCH_CHECK(num_lb_bytes >= 0 && num_lb_bytes % 32 == 0, "LB bytes must be a non-negative multiple of 32");
+    if (num_bytes > kMax - kCommMetaBytes - control_bytes ||
+        num_lb_bytes > kMax - kCommMetaBytes - control_bytes - num_bytes) {
         throw std::overflow_error("requested communication buffer size is too large");
     }
-    const int64_t required = num_bytes + kCommMetaBytes + control_bytes;
+    const int64_t required = num_bytes + kCommMetaBytes + control_bytes + num_lb_bytes;
     if (required > kMax - (kDeviceLargePageBytes - 1)) {
         throw std::overflow_error("aligned communication buffer size is too large");
     }
@@ -136,11 +143,12 @@ BufferRuntime::BufferRuntime(int64_t rank, int64_t num_ranks, int64_t num_bytes,
                              int64_t udma_ranks_per_group, int64_t udma_peers_per_group_per_worker,
                              int64_t udma_workers_per_peer, int64_t udma_qps_per_worker, bool auto_resources,
                              std::string auto_qp_plans, bool combine_notify, bool fused_layout_notify,
-                             int64_t shmem_init_timeout_secs, bool defer_for_rebuild)
+                             int64_t shmem_init_timeout_secs, bool defer_for_rebuild, int64_t num_lb_bytes)
     : rank_(rank),
       num_ranks_(num_ranks),
       num_bytes_(num_bytes),
-      local_mem_size_(ValidateAndGetLocalMemSize(rank, num_ranks, num_bytes, transport)),
+      num_lb_bytes_(num_lb_bytes),
+      local_mem_size_(ValidateAndGetLocalMemSize(rank, num_ranks, num_bytes, transport, num_lb_bytes)),
       transport_(transport),
       data_op_engine_type_(ResolveDataOpEngineType(transport)),
       low_latency_mode_(low_latency_mode),
@@ -165,6 +173,8 @@ BufferRuntime::BufferRuntime(int64_t rank, int64_t num_ranks, int64_t num_bytes,
     // Payload Dispatch must have been prepared collectively before SHMEM initialization.
     direct_jit::ensure_prepared(transport_ == "udma" ? "udma" : "mte");
 #endif
+    TORCH_CHECK(!num_lb_bytes_ || (transport_ == "udma" && shared_jetty && !defer_for_rebuild),
+                "LB storage requires Global Clos V2 UDMA without fast recovery");
     ValidateHugePageMode(use_1g_huge_pages_, num_bytes_, data_op_engine_type_);
     num_device_aiv_ = GetDeviceNumAiv();
     if (defer_for_rebuild) {
@@ -176,7 +186,9 @@ BufferRuntime::BufferRuntime(int64_t rank, int64_t num_ranks, int64_t num_bytes,
             // and, for UDMA, the independently-lived output address mailbox.
             // The metadata heap retains SHMEM's 2 MiB alignment even when
             // the payload workspace is independently allocated with 1 GiB pages.
-            const auto metadata_heap_bytes = ValidateAndGetLocalMemSize(rank_, num_ranks_, 0, transport_);
+            // LB is a separate symmetric allocation in the regular heap. Do not
+            // change the size or addressing of the externally mapped EP prefix.
+            const auto metadata_heap_bytes = ValidateAndGetLocalMemSize(rank_, num_ranks_, 0, transport_, num_lb_bytes_);
             shmem_->Init(metadata_heap_bytes, num_bytes_);
         } else {
             shmem_->Init(local_mem_size_);
@@ -191,6 +203,7 @@ BufferRuntime::BufferRuntime(int64_t rank, int64_t num_ranks, int64_t num_bytes,
         AllocateCommMeta();
         AllocateOutputControl();
         AllocateWorkspace();
+        AllocateLbWorkspace();
         if (transport_ == "udma") kernel_trace_ = trace::KernelTrace::Open();
     } catch (...) {
         DestroyNoThrow();
@@ -238,7 +251,9 @@ void BufferRuntime::Destroy()
 void BufferRuntime::AbortLocal()
 {
     if (!shmem_) return;
+    TORCH_CHECK(!LbStorageInUse(), "release LB tensors and aliases before abort_local");
     shmem_->AbortLocal();
+    lb_workspace_ptr_ = nullptr;
     kernel_trace_.reset();
     // The SDK reclaimed the whole symmetric heap. aclshmem_free is collective.
     dispatch_output_control_ = nullptr;
@@ -261,6 +276,7 @@ void BufferRuntime::AbortHostWait()
 
 void BufferRuntime::EnableFastRecovery(int64_t generation)
 {
+    TORCH_CHECK(!num_lb_bytes_, "fast recovery does not support exported LB storage");
     TORCH_CHECK(!symmetric_workspace_active_, "enable fast recovery at construction only");
     RequireShmem().EnableFastRecovery(generation);
 }
@@ -361,6 +377,7 @@ void BufferRuntime::ReleaseResources(bool synchronize)
     TORCH_CHECK(!shmem_->Rebuilding(), "cannot collectively release an uncommitted Buffer");
     TORCH_CHECK(!shmem_->LocalAbortStarted(), "cannot collectively release a locally aborted Buffer");
     TORCH_CHECK(!shmem_->Recovery() || !shmem_->Recovery()->Frozen(), "cannot collectively release a frozen Buffer");
+    TORCH_CHECK(!LbStorageInUse(), "release LB tensors and aliases before destroying the Buffer");
     if (initialized_) {
         if (synchronize) shmem_->Barrier();
         kernel_trace_.reset();
@@ -694,6 +711,117 @@ std::tuple<torch::Tensor, c10::optional<torch::Tensor>> BufferRuntime::Unpermute
                                          rank_prefix_matrix, static_cast<int>(rank_), static_cast<int>(num_ranks_));
 }
 
+void BufferRuntime::PrefetchWeights(const std::vector<torch::Tensor>& outputs,
+                                   const std::vector<torch::Tensor>& inputs,
+                                   const torch::Tensor& mapping, int64_t cores)
+{
+    auto& instance = RequireShmem();
+    TORCH_CHECK(transport_ == "udma" && instance.SharedJetty() && !instance.Recovery(),
+                "weight prefetch requires Global Clos V2 UDMA without fast recovery");
+    TORCH_CHECK(cores > 0 && cores <= num_device_aiv_, "invalid prefetch AIV count");
+    TORCH_CHECK(!inputs.empty() && inputs.size() == outputs.size(), "expected matching nonempty weight lists");
+    const auto stream = c10_npu::getCurrentNPUStream();
+    auto check = [&](const torch::Tensor& t) {
+        TORCH_CHECK(t.device().type() == c10::DeviceType::PrivateUse1 && t.device().index() == stream.device_index()
+                    && t.is_contiguous() && t.dim() >= 1, "expected contiguous tensors on the current NPU");
+    };
+    check(mapping);
+    TORCH_CHECK(mapping.dim() == 2 && mapping.size(0) == num_ranks_ && mapping.scalar_type() == torch::kInt32,
+                "redundancy_mapping must be int32 [world_size, slots]");
+    const auto slots = mapping.size(1);
+    check(inputs.front());
+    const auto experts = inputs.front().size(0);
+    TORCH_CHECK(experts > 0 && experts <= INT32_MAX / num_ranks_ && slots <= INT32_MAX / num_ranks_,
+                "invalid number of experts or slots");
+
+    // Validate the entire list before any peer can enter a device barrier.
+    for (size_t i = 0; i < inputs.size(); ++i) {
+        const auto& src = inputs[i];
+        const auto& dst = outputs[i];
+        check(src);
+        check(dst);
+        TORCH_CHECK(src.size(0) == experts && dst.size(0) == slots, "inconsistent expert or slot count");
+        const auto bytes = src.nbytes() / experts;
+        TORCH_CHECK(bytes && bytes % 32 == 0 && (!slots || dst.nbytes() / slots == bytes),
+                    "source and destination bytes per expert must match and be a positive multiple of 32");
+        TORCH_CHECK(reinterpret_cast<uintptr_t>(src.data_ptr()) % 32 == 0 &&
+                    reinterpret_cast<uintptr_t>(dst.data_ptr()) % 32 == 0, "unaligned weight storage");
+        if (slots && num_lb_bytes_) CheckLbView(dst);
+        at::assert_no_overlap(dst, mapping);
+        for (const auto& input : inputs)
+            at::assert_no_overlap(dst, input);
+        for (size_t j = 0; j < i; ++j)
+            at::assert_no_overlap(dst, outputs[j]);
+    }
+    if (!slots) return;
+
+    uint8_t* workspace = nullptr;
+    uint64_t capacity = 0;
+    if (!num_lb_bytes_) {
+        const uint64_t base = num_ranks_ * udma::kSignalBytes + notify_workspace_bytes_;
+        TORCH_CHECK(uint64_t(num_bytes_) >= base + 32, "insufficient prefetch workspace");
+        workspace = static_cast<uint8_t*>(KernelWorkspace()) + base;
+        capacity = (uint64_t(num_bytes_) - base) / 32 * 32;
+        symmetric_workspace_active_ = true;
+    }
+    const auto lanes = instance.PrefetchLanes(static_cast<uint32_t>(cores));
+    for (size_t i = 0; i < inputs.size(); ++i) {
+        lb_prefetch_weights_kernel_do(
+            cores, stream.stream(), static_cast<uint8_t*>(outputs[i].data_ptr()),
+            static_cast<uint8_t*>(inputs[i].data_ptr()), static_cast<uint8_t*>(mapping.data_ptr()),
+            workspace, capacity, inputs[i].nbytes() / experts,
+            experts, slots, rank_, num_ranks_, lanes, instance.FftsAddr(), instance.InstanceId());
+    }
+}
+
+void BufferRuntime::ReduceGrads(torch::Tensor src, torch::Tensor dst, torch::Tensor mapping, int64_t num_aiv)
+{
+    auto& instance = RequireShmem();
+    TORCH_CHECK(transport_ == "udma" && instance.SharedJetty() && !instance.Recovery(),
+                "lb_reduce_grads requires Global Clos V2 UDMA without fast recovery");
+    TORCH_CHECK(num_aiv >= 2 && num_aiv % 2 == 0 && num_aiv <= num_device_aiv_, "invalid LB AIV count");
+    const auto stream = c10_npu::getCurrentNPUStream();
+    auto check_matrix = [&](const torch::Tensor& t, at::ScalarType dtype, const char* name) {
+        TORCH_CHECK(t.device().type() == c10::DeviceType::PrivateUse1 && t.device().index() == stream.device_index(),
+                    name, " must reside on the current NPU");
+        TORCH_CHECK(t.dim() == 2 && t.is_contiguous() && t.scalar_type() == dtype, name,
+                    " must be a contiguous matrix of type ", dtype);
+    };
+    check_matrix(src, torch::kFloat32, "redundant_expert_grads");
+    check_matrix(dst, torch::kFloat32, "expert_grads");
+    check_matrix(mapping, torch::kInt32, "redundancy_mapping");
+    const int64_t experts = dst.size(0);
+    const int64_t hidden = dst.size(1);
+    const int64_t slots = src.size(0);
+    TORCH_CHECK(experts > 0 && experts <= INT32_MAX / num_ranks_ && slots <= INT32_MAX / num_ranks_,
+                "invalid expert or redundant slot count");
+    TORCH_CHECK(mapping.size(0) == num_ranks_ && mapping.size(1) == slots,
+                "redundancy_mapping must have shape [world_size, slots]");
+    TORCH_CHECK(src.size(1) == hidden && hidden > 0 && hidden % 8 == 0 &&
+                    reinterpret_cast<uintptr_t>(src.data_ptr()) % 32 == 0 &&
+                    reinterpret_cast<uintptr_t>(dst.data_ptr()) % 32 == 0,
+                "gradient rows must have matching positive widths and be 32-byte aligned");
+    at::assert_no_overlap(dst, src);
+    at::assert_no_overlap(dst, mapping);
+    if (slots == 0) return;
+
+    float* workspace = nullptr;
+    uint64_t capacity = 0;
+    if (num_lb_bytes_) {
+        CheckLbView(src);
+    } else {
+        // Keep dispatch completion signals and the persistent notify plan intact.
+        const uint64_t base = num_ranks_ * udma::kSignalBytes + notify_workspace_bytes_;
+        TORCH_CHECK(uint64_t(num_bytes_) >= base + 32, "insufficient symmetric workspace for lb_reduce_grads");
+        capacity = (uint64_t(num_bytes_) - base) / 32 * (32 / sizeof(float));
+        workspace = reinterpret_cast<float*>(static_cast<uint8_t*>(KernelWorkspace()) + base);
+        symmetric_workspace_active_ = true;
+    }
+    lb_reduce_grads_kernel_do(num_aiv, stream.stream(), src.data_ptr<float>(), dst.data_ptr<float>(),
+                              mapping.data_ptr<int32_t>(), workspace, capacity, hidden, experts, slots, rank_,
+                              num_ranks_, instance.FftsAddr(), instance.InstanceId());
+}
+
 void BufferRuntime::ElasticBarrier(int64_t num_aiv)
 {
     // The shared team barrier uses SHMEM sync-pool signals, not UDMA queues.
@@ -744,10 +872,49 @@ void BufferRuntime::AllocateWorkspace()
     }
 }
 
+void BufferRuntime::AllocateLbWorkspace()
+{
+    if (!num_lb_bytes_) return;
+    deepep::InstanceLock lock(deepep::instance_mutex());
+    deepep::select_instance(shmem_->InstanceId());
+    lb_workspace_ptr_ = aclshmem_malloc(static_cast<size_t>(num_lb_bytes_));
+    TORCH_CHECK(lb_workspace_ptr_, "aclshmem_malloc failed for the LB workspace");
+}
+
+torch::Tensor BufferRuntime::LbStorage()
+{
+    RequireShmem();
+    TORCH_CHECK(lb_workspace_ptr_ && !lb_storage_, "LB storage is disabled or already exported");
+    // Non-resizable external storage. Tensor destruction must never free a collective allocation.
+    auto storage = at_npu::native::from_blob(lb_workspace_ptr_, {num_lb_bytes_}, torch::dtype(torch::kUInt8));
+    lb_storage_.emplace(storage.storage().getWeakStorageImpl());
+    return storage;
+}
+
+bool BufferRuntime::LbStorageInUse() const
+{
+    return lb_storage_ && !lb_storage_->expired();
+}
+
+void BufferRuntime::CheckLbView(const torch::Tensor& view) const
+{
+    TORCH_CHECK(lb_workspace_ptr_ && lb_storage_ && lb_storage_->lock().get() == view.storage().unsafeGetStorageImpl(),
+                "redundant tensor must be a view of this Buffer's LB storage");
+    const auto base = reinterpret_cast<uintptr_t>(lb_workspace_ptr_);
+    const auto addr = reinterpret_cast<uintptr_t>(view.data_ptr());
+    const auto bytes = static_cast<uint64_t>(num_lb_bytes_);
+    TORCH_CHECK(addr >= base && addr - base <= bytes && view.nbytes() <= bytes - (addr - base),
+                "redundant tensor exceeds the LB allocation");
+}
+
 void BufferRuntime::FreeResources()
 {
     deepep::InstanceLock lock(deepep::instance_mutex());
     deepep::select_instance(shmem_->InstanceId());
+    if (lb_workspace_ptr_ != nullptr) {
+        aclshmem_free(lb_workspace_ptr_);
+        lb_workspace_ptr_ = nullptr;
+    }
     if (workspace_ptr_ != nullptr) {
         if (!use_1g_huge_pages_) {
             aclshmem_free(workspace_ptr_);

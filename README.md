@@ -140,6 +140,8 @@ bash experiments/megamoe/scripts/build.sh
 | 场景 | 接口 |
 | --- | --- |
 | DeepEP Prefill / Decode | `ascend_deepep.ElasticBuffer.dispatch()` / `combine()` |
+| Global Clos 冗余专家权重预取 | [`ElasticBuffer.lb_prefetch_weights()`](docs/api.md#global-clos-冗余专家内存与权重预取) |
+| Global Clos 冗余专家梯度归约 | [`ElasticBuffer.lb_reduce_grads()`](docs/api.md#global-clos-冗余专家梯度归约) |
 | MegaMoE Prefill / Decode（实验性） | `deep_ep_experimental.megamoe.fp8_fp4_mega_moe()` |
 | MegaMoE BF16 推理与训练（实验性） | `deep_ep_experimental.megamoe.bf16_mega_moe()` |
 
